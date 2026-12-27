@@ -257,11 +257,7 @@ fn nothing_that_changes_the_account_is_ever_sent() {
     );
     assert!(connection.cancel(&[OrderId::new("BTC-USDT:1")]).is_err());
     fake.with_account(|a| {
-        assert!(
-            a.requests_seen.iter().all(|r| r.starts_with("GET ")),
-            "{:?}",
-            a.requests_seen
-        );
+        assert!(a.requests_seen.iter().all(|r| r.starts_with("GET ")));
     });
 }
 
