@@ -51,6 +51,8 @@ pub static DESCRIPTOR: Descriptor = Descriptor {
     real_money: true,
     experimental: false,
     us_only: false,
+    positions: false,
+    read_only: false,
     min_request_gap_ms: 120,
 };
 
@@ -78,6 +80,8 @@ pub static SANDBOX_DESCRIPTOR: Descriptor = Descriptor {
     real_money: false,
     experimental: false,
     us_only: false,
+    positions: false,
+    read_only: false,
     min_request_gap_ms: 120,
 };
 

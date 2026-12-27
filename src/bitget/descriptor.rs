@@ -62,6 +62,8 @@ const BASE: Descriptor = Descriptor {
     // real key.
     experimental: true,
     us_only: false,
+    positions: false,
+    read_only: false,
     // The tightest limit this adapter meets often is 5 requests a second (account information);
     // orders allow 10.
     min_request_gap_ms: 200,

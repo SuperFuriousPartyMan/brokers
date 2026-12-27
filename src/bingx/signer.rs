@@ -29,12 +29,15 @@ use crate::error::{BrokerError, Result};
 pub const KEY_HEADER: &str = "X-BX-APIKEY";
 
 /// Paths that need no key and no signature.
-const PUBLIC_PATHS: [&str; 5] = [
+const PUBLIC_PATHS: [&str; 8] = [
     "/openApi/spot/v1/common/symbols",
     "/openApi/spot/v1/ticker/24hr",
     "/openApi/spot/v1/ticker/bookTicker",
     "/openApi/spot/v2/ticker/price",
     "/openApi/swap/v2/server/time",
+    "/openApi/swap/v2/quote/contracts",
+    "/openApi/swap/v2/quote/premiumIndex",
+    "/openApi/swap/v2/quote/bookTicker",
 ];
 
 /// The listen-key endpoints: the key header, and nothing to sign.

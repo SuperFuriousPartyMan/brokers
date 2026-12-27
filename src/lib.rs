@@ -18,12 +18,16 @@
 //! * `bitpanda` (feature `bitpanda`): Bitpanda Fusion spot, over its REST API; its account is
 //!   polled, as it has no stream.
 //! * `bybit` (feature `bybit`): Bybit spot, over its v5 REST API and private WebSocket.
-//! * `bingx` (feature `bingx`): BingX spot, over its REST API and user-data WebSocket.
+//! * `bingx` (feature `bingx`): BingX spot, over its REST API and user-data WebSocket, and BingX
+//!   USDT-M perpetual futures, read only (margin, positions, orders, fills), real and demo.
 //! * `bitget` (feature `bitget`): Bitget spot (Unified Trading Account), over its REST API and
 //!   private WebSocket.
 //!
 //! Rules every adapter keeps: no credential is ever logged, formatted or returned in an error;
 //! an order is never rounded silently; nothing here can move funds off the exchange.
+//!
+//! Venues with positions ([`Descriptor::positions`]) report them as the exchange gives them (see
+//! [`model::position`]); a venue marked [`Descriptor::read_only`] is never sent anything.
 
 pub mod adapter;
 pub mod auth;
@@ -64,7 +68,7 @@ pub mod robinhood;
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
-#[cfg(any(feature = "coinbase", feature = "bitpanda"))]
+#[cfg(any(feature = "coinbase", feature = "bitpanda", feature = "bingx"))]
 mod time;
 
 pub use adapter::{
@@ -74,6 +78,7 @@ pub use adapter::{
 };
 pub use error::{BrokerError, ErrorKind, Result};
 pub use model::capabilities::{Capabilities, Tradability};
+pub use model::position::{MarginMode, MarginSummary, Position, PositionSide};
 pub use model::types::*;
 pub use model::validate;
 pub use net::{Direct, Network, Proxy, ProxyCredentials, ProxyProtocol, Route};

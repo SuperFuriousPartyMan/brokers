@@ -42,5 +42,7 @@ pub static DESCRIPTOR: Descriptor = Descriptor {
     // Built from the published specification; never run with a key.
     experimental: true,
     us_only: false,
+    positions: false,
+    read_only: false,
     min_request_gap_ms: REQUEST_GAP_MS,
 };

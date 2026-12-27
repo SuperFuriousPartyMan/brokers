@@ -11,7 +11,7 @@
 //! so nothing falls in the gap between the snapshot and the stream.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
@@ -26,6 +26,7 @@ use crate::model::orders::{
     HistoryFilter, OrderChange, OrderFingerprint, OrderPreview, Page, PlacedOrder,
 };
 use crate::model::pending::{PendingJournal, PendingSubmission, new_client_order_id};
+use crate::model::position::{MarginSummary, Position};
 use crate::model::quotes::QuoteBoard;
 use crate::model::reducer::{Book, Notice, NoticeKind, OrderView, Source};
 use crate::model::types::{
@@ -67,6 +68,8 @@ pub struct RuntimeConfig {
     pub tick: Duration,
     /// The least time between two full reads, so a flapping stream cannot hammer the API.
     pub min_sync_gap: Duration,
+    /// The least time between two reads of positions that are on screen.
+    pub positions_every: Duration,
 }
 
 impl RuntimeConfig {
@@ -86,6 +89,7 @@ impl RuntimeConfig {
             wake_gap: Duration::from_secs(5),
             tick: Duration::from_secs(1),
             min_sync_gap: Duration::from_secs(5),
+            positions_every: Duration::from_secs(5),
         }
     }
 
@@ -97,6 +101,7 @@ impl RuntimeConfig {
         self.wake_gap = Duration::from_millis(300);
         self.tick = Duration::from_millis(15);
         self.min_sync_gap = Duration::from_millis(40);
+        self.positions_every = Duration::from_millis(60);
         self
     }
 }
@@ -180,6 +185,11 @@ pub struct BrokerSnapshot {
     pub held_elsewhere: usize,
     pub balances: Vec<Balance>,
     pub balances_ms: Option<i64>,
+    /// Open positions, as last read, and the margin behind them. Empty for a venue without
+    /// positions. A read that fails keeps the last answer; `positions_ms` says how old it is.
+    pub positions: Vec<Position>,
+    pub margin: Vec<MarginSummary>,
+    pub positions_ms: Option<i64>,
     pub orders: Vec<OrderView>,
     pub fills: Vec<LiveFill>,
     pub pending: Vec<PendingView>,
@@ -208,6 +218,9 @@ impl BrokerSnapshot {
             held_elsewhere: 0,
             balances: Vec::new(),
             balances_ms: None,
+            positions: Vec::new(),
+            margin: Vec::new(),
+            positions_ms: None,
             orders: Vec::new(),
             fills: Vec::new(),
             pending: Vec::new(),
@@ -372,6 +385,8 @@ impl EventSink for ForwardSink {
 }
 
 struct Shared {
+    /// When an interface last said it shows positions (milliseconds, by the runtime's clock).
+    positions_wanted_ms: AtomicI64,
     snapshot: RwLock<Arc<BrokerSnapshot>>,
     revision: AtomicU64,
     generation: u64,
@@ -409,6 +424,7 @@ impl BrokerRuntime {
             })),
             revision: AtomicU64::new(0),
             generation,
+            positions_wanted_ms: AtomicI64::new(0),
         });
         let clock = Arc::clone(&config.env.clock);
         let (sender, receiver) = mpsc::channel();
@@ -558,6 +574,15 @@ impl BrokerRuntime {
         self.quotes.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Says that something on screen shows positions. Cheap; call it every frame they are
+    /// drawn. Their prices and profit move with the market while the stream says nothing, so they
+    /// are then read every few seconds, and only at the safety poll once this stops.
+    pub fn want_positions(&self) {
+        self.shared
+            .positions_wanted_ms
+            .store(self.clock.now_ms(), Ordering::Release);
+    }
+
     /// One market's rules, fresh from the broker (and remembered).
     pub fn product(&self, product: ProductId) -> Pending<ProductSpec> {
         self.ask(|reply| Command::Product(product, reply))
@@ -668,10 +693,19 @@ struct Worker {
     connect_failures: u32,
     balances_due_ms: Option<i64>,
     fills_due_ms: Option<i64>,
+    /// When positions were last asked for, answered or not.
+    positions_tried_ms: i64,
     dirty: bool,
 }
 
 const CATALOGUE_TTL_MS: i64 = 10 * 60 * 1000;
+/// How long after [`BrokerRuntime::want_positions`] positions still count as being on screen.
+const POSITIONS_WANTED_MS: i64 = 15_000;
+
+/// The refusal of anything that would change something at a venue that is only read.
+fn read_only() -> BrokerError {
+    BrokerError::unsupported("This connection only reads. Nothing was sent.")
+}
 
 impl Worker {
     fn new(
@@ -716,6 +750,7 @@ impl Worker {
             connect_failures: 0,
             balances_due_ms: None,
             fills_due_ms: None,
+            positions_tried_ms: 0,
             dirty: true,
         }
     }
@@ -819,6 +854,7 @@ impl Worker {
         }
 
         self.process_refetches(now);
+        self.poll_positions(now);
         if self.balances_due_ms.is_some_and(|due| now >= due) {
             self.balances_due_ms = None;
             self.refresh_balances();
@@ -957,6 +993,10 @@ impl Worker {
         self.last_sync_ms = now;
         self.snapshot.last_sync_ms = Some(now);
         self.snapshot.last_error = None;
+        // Read on their own: a position that cannot be read must not hold back orders and fills.
+        if self.broker.descriptor().positions {
+            self.read_holdings(connection.as_ref(), now);
+        }
         if !self.stream_was_down {
             self.set_status(Status::Live);
         } else {
@@ -1011,6 +1051,54 @@ impl Worker {
                 self.dirty = true;
             }
             Err(error) => self.note_error(&error),
+        }
+    }
+
+    fn set_holdings(&mut self, positions: Vec<Position>, margin: Vec<MarginSummary>, now: i64) {
+        self.snapshot.positions = positions;
+        self.snapshot.margin = margin;
+        self.snapshot.positions_ms = Some(now);
+        self.positions_tried_ms = now;
+        self.dirty = true;
+    }
+
+    /// Reads positions and margin again while they are on screen.
+    fn poll_positions(&mut self, now: i64) {
+        if !self.broker.descriptor().positions || !matches!(self.snapshot.status, Status::Live) {
+            return;
+        }
+        let wanted = self.shared.positions_wanted_ms.load(Ordering::Acquire);
+        let every = i64::try_from(self.config.positions_every.as_millis()).unwrap_or(i64::MAX);
+        if wanted == 0
+            || now.saturating_sub(wanted) > POSITIONS_WANTED_MS
+            || now.saturating_sub(self.positions_tried_ms) < every
+        {
+            return;
+        }
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        self.read_holdings(connection.as_ref(), now);
+    }
+
+    /// Reads positions and margin. A failure keeps what was read before, whose age says how old it
+    /// is.
+    fn read_holdings(&mut self, connection: &dyn Connection, now: i64) {
+        self.positions_tried_ms = now;
+        match connection
+            .positions()
+            .and_then(|positions| Ok((positions, connection.margin()?)))
+        {
+            Ok((positions, margin)) => self.set_holdings(positions, margin, now),
+            Err(error) => {
+                // A venue that says to wait is waited for: asking again every few seconds is how
+                // a short block becomes a longer one.
+                if let ErrorKind::RateLimited { retry_after_ms } = error.kind {
+                    let wait = i64::try_from(retry_after_ms.unwrap_or(5_000)).unwrap_or(5_000);
+                    self.positions_tried_ms = now.saturating_add(wait);
+                }
+                self.note_error(&error);
+            }
         }
     }
 
@@ -1342,6 +1430,24 @@ impl Worker {
     }
 
     fn command(&mut self, command: Command) {
+        // Checked here, before anything is recorded or sent, and not left to each adapter or to
+        // an interface that might offer a button it should not.
+        if self.broker.descriptor().read_only {
+            match command {
+                Command::Submit(_, _, reply) | Command::Retry(_, _, reply) => {
+                    return self.answer(&reply, Err(read_only()));
+                }
+                Command::Preview(_, _, reply) => return self.answer(&reply, Err(read_only())),
+                Command::Cancel(_, reply) => return self.answer(&reply, Err(read_only())),
+                Command::PreviewEdit(_, _, reply) => return self.answer(&reply, Err(read_only())),
+                Command::Amend(_, _, _, reply) => return self.answer(&reply, Err(read_only())),
+                other => return self.run_command(other),
+            }
+        }
+        self.run_command(command);
+    }
+
+    fn run_command(&mut self, command: Command) {
         match command {
             Command::Submit(draft, account, reply) => {
                 let result = self

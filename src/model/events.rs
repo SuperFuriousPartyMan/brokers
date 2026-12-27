@@ -15,7 +15,8 @@ pub enum StreamEvent {
         orders: Vec<LiveOrder>,
         snapshot: bool,
     },
-    /// Messages were missed (a sequence gap). The runtime re-reads state.
+    /// Messages were missed (a sequence gap), or the venue only says that something changed. The
+    /// runtime re-reads state.
     Gap,
     /// The stream is down; it will try again by itself.
     Disconnected { reason: String },

@@ -302,14 +302,14 @@ impl FakeBingx {
 }
 
 /// BingX's envelope for a refusal: HTTP 200 and a code.
-fn refusal(code: i64, msg: &str) -> Reply {
+pub(super) fn refusal(code: i64, msg: &str) -> Reply {
     Reply::json(
         200,
         json!({"code": code, "msg": msg, "timestamp": SystemClock.now_ms()}).to_string(),
     )
 }
 
-fn success(data: &Value) -> Reply {
+pub(super) fn success(data: &Value) -> Reply {
     Reply::json(
         200,
         json!({"code": 0, "msg": "", "data": data, "timestamp": SystemClock.now_ms()}).to_string(),
@@ -337,7 +337,7 @@ fn decode_component(text: &str) -> String {
 
 /// The parameters of a request in the order they were sent: those of the query, then those of a
 /// form body.
-fn parameters(request: &RecordedRequest) -> Vec<(String, String)> {
+pub(super) fn parameters(request: &RecordedRequest) -> Vec<(String, String)> {
     request
         .query()
         .split('&')
@@ -350,7 +350,7 @@ fn parameters(request: &RecordedRequest) -> Vec<(String, String)> {
 /// Checks the key, the order of the parameters, the timestamp window and the signature as BingX
 /// documents them: the signature is the HMAC of the parameters sorted by name and joined as
 /// `name=value`, and comes last.
-fn authenticate(
+pub(super) fn authenticate(
     request: &RecordedRequest,
     state: &mut State,
     params: &[(String, String)],
@@ -609,7 +609,7 @@ fn route(state: &mut State, request: &RecordedRequest, keys: &KeyRing) -> Reply 
     }
 }
 
-fn listen_key(
+pub(super) fn listen_key(
     state: &mut State,
     request: &RecordedRequest,
     params: &[(String, String)],
@@ -832,6 +832,8 @@ struct StreamInner {
     reject_keys: AtomicBool,
     /// How often the server pings, in milliseconds.
     ping_every_ms: AtomicU64,
+    /// The futures socket: nothing is subscribed to, and it pushes and pings at once.
+    swap: bool,
 }
 
 fn push_message(inner: &StreamInner, data: &Value) {
@@ -857,6 +859,15 @@ impl FakeStream {
     }
 
     pub fn start_with(keys: KeyRing) -> Self {
+        Self::open(keys, false)
+    }
+
+    /// The futures socket instead of the spot one.
+    pub(super) fn start_swap(keys: KeyRing) -> Self {
+        Self::open(keys, true)
+    }
+
+    fn open(keys: KeyRing, swap: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let address = listener.local_addr().expect("address").to_string();
         let inner = Arc::new(StreamInner {
@@ -871,6 +882,7 @@ impl FakeStream {
             silent: AtomicBool::new(false),
             reject_keys: AtomicBool::new(false),
             ping_every_ms: AtomicU64::new(100),
+            swap,
         });
         let shared = Arc::clone(&inner);
         let thread = std::thread::spawn(move || {
@@ -994,7 +1006,7 @@ fn serve_socket(stream: std::net::TcpStream, inner: &StreamInner) {
     let valid = !inner.reject_keys.load(Ordering::SeqCst)
         && inner.keys.lock().expect("keys").contains(&key);
     let generation = inner.generation.load(Ordering::SeqCst);
-    let mut subscribed = false;
+    let mut subscribed = inner.swap && valid;
     let mut last_ping = Instant::now();
     let mut pings = 0_u64;
     // An unknown key is not refused at the handshake: the server says so as soon as it is open.

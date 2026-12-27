@@ -271,3 +271,36 @@ cancellation. Neither exists yet, and nothing in this crate or its tests uses on
 * Sub-account keys and master-key behaviour were not looked at.
 * A refresh of the clock offset during a long session.
 * The `fromId` paging of trades and the account-wide trade list.
+
+## Perpetual futures (read only)
+
+Two venues in `bingx/perp/`: `bingx-perp` (`open-api.bingx.com`) and `bingx-perp-demo`
+(`open-api-vst.bingx.com`, VST demo money). They read margin, positions, open and finished orders
+and fills, and send nothing else: the runtime refuses every write at a `read_only` venue, and the
+adapter refuses them too.
+
+**BingX has one key for both.** The demo has no key of its own, so each venue's host is fixed in
+the code and a test holds the demo venue to the `vst` hosts.
+
+**Nothing here was run with a key.** The fields are from the swap pages of
+[`api-ai-skills`](https://github.com/BingX-API/api-ai-skills) (read 2026-12-27), and the fake in
+`bingx/perp/fake.rs` is constructed from them.
+
+| Read | Endpoint |
+| --- | --- |
+| Margin | `GET /openApi/swap/v3/user/balance` |
+| Positions | `GET /openApi/swap/v2/user/positions`, marks from `quote/premiumIndex` |
+| Markets, prices | `quote/contracts`, `quote/bookTicker` |
+| Orders | `trade/openOrders`, `trade/order`, `trade/allOrders` (a week per request, 12 weeks) |
+| Fills | `trade/fillHistory` (the last 7 days, newest 1000) |
+| Stream | listen key on `swap-market`; a message only says something changed, and the account is read again |
+
+To check with a key, in this order:
+
+* a read-only key can connect and see positions (if not, which permission it needs);
+* `apiPermissions` and `uid` answer on the demo host;
+* the list shapes (`data` itself, or under `orders` / `fill_history_orders`);
+* the signs of `positionAmt` in one-way mode, and `liquidationPrice` for a cross position;
+* the fields of a fill (`tradeId`, `qty` or `volume`, the form of `filledTime`);
+* stop and take-profit orders carry `stopPrice`;
+* the demo account settles in `VST` in the balance, positions and fills.

@@ -175,6 +175,13 @@ pub enum OrderType {
     /// A limit order that rests until the stop price trades. Spot venues rarely have a plain
     /// stop-market, so "stop" always means this.
     StopLimit,
+    /// A market order sent when the stop price trades: a stop loss on a derivatives venue. Shown,
+    /// not placed.
+    StopMarket,
+    /// A limit order sent when the price reaches the target. Shown, not placed.
+    TakeProfit,
+    /// A market order sent when the price reaches the target. Shown, not placed.
+    TakeProfitMarket,
     /// A kind this crate can show and cancel but not create or edit (a bracket or TWAP placed in
     /// the broker's own app, say).
     Other,
@@ -368,7 +375,14 @@ impl LiveOrder {
     /// The price an order line sits at: a stop-limit rests at its stop until it triggers.
     pub fn marker_price(&self) -> Option<Decimal> {
         match self.order_type {
-            OrderType::StopLimit if !self.stop_triggered => self.stop_price.or(self.limit_price),
+            OrderType::StopLimit
+            | OrderType::StopMarket
+            | OrderType::TakeProfit
+            | OrderType::TakeProfitMarket
+                if !self.stop_triggered =>
+            {
+                self.stop_price.or(self.limit_price)
+            }
             _ => self.limit_price.or(self.stop_price),
         }
     }
