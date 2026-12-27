@@ -51,9 +51,29 @@ const HISTORY_WEEKS: i64 = 12;
 /// The most rows BingX returns of finished orders or fills at once.
 const MAX_ROWS: usize = 1000;
 const MAX_FILLS: u32 = 1000;
+/// Sorts after every fill id: a page marker with it takes in all fills of its millisecond.
+const LAST_ID: &str = "\u{10FFFF}";
 const DEFAULT_FILLS: u32 = 100;
 
 const NOT_OFFERED: &str = "Futures orders are not placed from here. This connection only reads.";
+
+/// The part of `start..end` that one answer holds in full. `read` lists from a start and says
+/// whether the answer was as long as answers get, so rows may be missing from it. Which rows
+/// BingX leaves out differs by list (its fill history keeps the oldest), so none is trusted: the
+/// window is narrowed to its newer half until nothing is left out.
+fn whole<T>(
+    mut start: i64,
+    end: i64,
+    mut read: impl FnMut(i64) -> Result<(Vec<T>, bool)>,
+) -> Result<(i64, Vec<T>)> {
+    loop {
+        let (list, full) = read(start)?;
+        if !full || end.saturating_sub(start) <= 1 {
+            return Ok((start, list));
+        }
+        start += (end - start) / 2;
+    }
+}
 
 fn not_offered() -> BrokerError {
     BrokerError::unsupported(NOT_OFFERED)
@@ -82,6 +102,7 @@ pub struct PerpConnection {
     ws_url: String,
     timing: StreamTiming,
     network: Arc<dyn Network>,
+    currencies: &'static [&'static str],
 }
 
 impl PerpConnection {
@@ -131,6 +152,7 @@ impl PerpConnection {
             ws_url: env.ws_url().unwrap_or(environment.ws_url).to_owned(),
             timing: env.stream_timing,
             network: Arc::clone(env.network()),
+            currencies: environment.currencies,
         })
     }
 
@@ -205,7 +227,8 @@ impl Connection for PerpConnection {
     fn positions(&self) -> Result<Vec<Position>> {
         let list: Vec<PositionDto> =
             rows(self.api.read(POSITIONS, &[])?, "positions", "the positions")?;
-        let marks = if list.is_empty() {
+        // The position list states a mark of its own; the public one is for rows without.
+        let marks = if list.iter().all(|dto| !dto.mark_price.is_empty()) {
             HashMap::new()
         } else {
             self.marks()
@@ -335,23 +358,22 @@ impl Connection for PerpConnection {
             None => newest,
         };
         while end >= oldest {
-            let start = (end - WEEK_MS + 1).max(oldest);
-            let (from, to) = (start.to_string(), end.to_string());
-            let mut query = vec![
-                ("startTime", from.as_str()),
-                ("endTime", to.as_str()),
-                ("limit", "1000"),
-            ];
-            if let Some(product) = &filter.product {
-                query.push(("symbol", product.as_str()));
-            }
-            let listed = self.orders(ALL_ORDERS, &query)?;
-            // A full answer may have left older orders of this week out: go on from the oldest
-            // one shown, not from the week before.
-            let resume = (listed.len() >= MAX_ROWS)
-                .then(|| listed.iter().filter_map(|order| order.created_ms).min())
-                .flatten()
-                .filter(|oldest| *oldest <= end);
+            let week = (end - WEEK_MS + 1).max(oldest);
+            let to = end.to_string();
+            let (start, listed) = whole(week, end, |start| {
+                let from = start.to_string();
+                let mut query = vec![
+                    ("startTime", from.as_str()),
+                    ("endTime", to.as_str()),
+                    ("limit", "1000"),
+                ];
+                if let Some(product) = &filter.product {
+                    query.push(("symbol", product.as_str()));
+                }
+                let listed = self.orders(ALL_ORDERS, &query)?;
+                let full = listed.len() >= MAX_ROWS;
+                Ok((listed, full))
+            })?;
             let mut items: Vec<LiveOrder> = listed
                 .into_iter()
                 .filter(|order| order.status.is_terminal())
@@ -359,7 +381,7 @@ impl Connection for PerpConnection {
                     filter.statuses.is_empty() || filter.statuses.contains(&order.status)
                 })
                 .collect();
-            end = resume.unwrap_or(start) - 1;
+            end = start - 1;
             if !items.is_empty() {
                 items.sort_by_key(|order| std::cmp::Reverse(order.created_ms));
                 return Ok(Page {
@@ -401,43 +423,83 @@ impl Connection for PerpConnection {
             ),
             None => None,
         };
-        let end = after.as_ref().map(|(time, _)| *time).or(filter.end_ms);
+        // A linear contract settles in its quote asset; the demo's all settle in its own. BingX
+        // lists one settlement asset at a time and takes USDT when none is named.
+        let symbol = order
+            .map(|(symbol, _)| symbol)
+            .or_else(|| filter.product.as_ref().map(ProductId::as_str));
+        let quote = symbol.and_then(|s| s.rsplit_once('-')).map(|(_, q)| q);
+        let currencies: Vec<&str> = match quote {
+            Some(quote) if self.currencies.contains(&quote) => vec![quote],
+            _ => self.currencies.to_vec(),
+        };
+        // BingX leaves out the start of a window itself, and keeps a week of this list.
+        let now = self.clock.now_ms();
+        let floor = filter
+            .start_ms
+            .map_or(0, |ms| ms.saturating_sub(1))
+            .max(now - WEEK_MS);
+        let mut end = after.as_ref().map(|(time, _)| *time).or(filter.end_ms);
         let size = MAX_FILLS.to_string();
-        let begin = filter.start_ms.map(|ms| ms.max(0).to_string());
-        let finish = end.map(|ms| ms.max(0).to_string());
-        let mut query = vec![("pageIndex", "1"), ("pageSize", size.as_str())];
-        match (&order, &filter.product) {
-            (Some((symbol, number)), _) => {
-                query.push(("symbol", symbol));
-                query.push(("orderId", number));
+        loop {
+            if end.is_some_and(|end| end <= floor) {
+                return Ok(Page {
+                    items: Vec::new(),
+                    next_cursor: None,
+                });
             }
-            (None, Some(product)) => query.push(("symbol", product.as_str())),
-            (None, None) => {}
+            let finish = end.map(|ms| ms.to_string());
+            let (start, list) = whole(floor, end.unwrap_or(now), |start| {
+                let begin = start.to_string();
+                let mut all = Vec::new();
+                let mut full = false;
+                for currency in &currencies {
+                    let mut query = vec![
+                        ("currency", *currency),
+                        ("startTs", begin.as_str()),
+                        ("pageIndex", "1"),
+                        ("pageSize", size.as_str()),
+                    ];
+                    if let Some(symbol) = symbol {
+                        query.push(("symbol", symbol));
+                    }
+                    if let Some((_, number)) = &order {
+                        query.push(("orderId", number));
+                    }
+                    if let Some(finish) = &finish {
+                        query.push(("endTs", finish));
+                    }
+                    let list: Vec<SwapFillDto> = rows(
+                        self.api.read(FILL_HISTORY, &query)?,
+                        "fill_history_orders",
+                        "the trades",
+                    )?;
+                    full |= list.len() >= MAX_ROWS;
+                    all.extend(list);
+                }
+                Ok((all, full))
+            })?;
+            let mut items: Vec<LiveFill> = list.iter().filter_map(fill_from).collect();
+            items.sort_by(|a, b| (b.time_ms, &b.id).cmp(&(a.time_ms, &a.id)));
+            if let Some((time, id)) = &after {
+                items.retain(|fill| (fill.time_ms, &fill.id) < (*time, id));
+            }
+            let next_cursor = if items.len() > limit as usize {
+                items.truncate(limit as usize);
+                items
+                    .last()
+                    .map(|fill| format!("{}/{}", fill.time_ms, fill.id))
+            } else if start > floor {
+                if items.is_empty() {
+                    end = Some(start);
+                    continue;
+                }
+                Some(format!("{start}/{LAST_ID}"))
+            } else {
+                None
+            };
+            return Ok(Page { items, next_cursor });
         }
-        if let Some(begin) = &begin {
-            query.push(("startTs", begin));
-        }
-        if let Some(finish) = &finish {
-            query.push(("endTs", finish));
-        }
-        let list: Vec<SwapFillDto> = rows(
-            self.api.read(FILL_HISTORY, &query)?,
-            "fill_history_orders",
-            "the trades",
-        )?;
-        let full = list.len() >= MAX_ROWS;
-        let mut items: Vec<LiveFill> = list.iter().filter_map(fill_from).collect();
-        items.sort_by(|a, b| (b.time_ms, &b.id).cmp(&(a.time_ms, &a.id)));
-        if let Some((time, id)) = &after {
-            items.retain(|fill| (fill.time_ms, &fill.id) < (*time, id));
-        }
-        let more = items.len() > limit as usize || full;
-        items.truncate(limit as usize);
-        let next_cursor = items
-            .last()
-            .filter(|_| more)
-            .map(|fill| format!("{}/{}", fill.time_ms, fill.id));
-        Ok(Page { items, next_cursor })
     }
 
     fn find_by_client_id(
@@ -454,10 +516,10 @@ impl Connection for PerpConnection {
         let data = self.api.read(COMMISSION, &[])?;
         let rates = data.get("commission").unwrap_or(&data);
         let rate = |name: &str| {
-            rates
-                .get(name)
-                .and_then(Value::as_f64)
-                .and_then(|value| parse_decimal(&value.to_string()))
+            rates.get(name).and_then(|value| match value {
+                Value::String(text) => parse_decimal(text),
+                other => parse_decimal(&other.to_string()),
+            })
         };
         Ok(FeeSummary {
             tier: String::new(),

@@ -27,6 +27,8 @@ struct Environment {
     ws_url: &'static str,
     descriptor: &'static Descriptor,
     account_label: &'static str,
+    /// The assets its contracts settle in.
+    currencies: &'static [&'static str],
 }
 
 const REAL: Environment = Environment {
@@ -34,6 +36,7 @@ const REAL: Environment = Environment {
     ws_url: "wss://open-api-swap.bingx.com/swap-market",
     descriptor: &DESCRIPTOR,
     account_label: "Futures account",
+    currencies: &["USDT", "USDC"],
 };
 
 const DEMO: Environment = Environment {
@@ -41,6 +44,7 @@ const DEMO: Environment = Environment {
     ws_url: "wss://vst-open-api-ws.bingx.com/swap-market",
     descriptor: &DEMO_DESCRIPTOR,
     account_label: "Demo futures account",
+    currencies: &["VST"],
 };
 
 /// The product a chart's perpetual is: `BTCUSDT.P` is `BTC-USDT`. A spot symbol is not read as

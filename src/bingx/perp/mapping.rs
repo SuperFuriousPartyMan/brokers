@@ -47,7 +47,7 @@ pub fn position_from(
         size: amount.abs(),
         closable_size: parse_decimal(&dto.available_amt).map(|v| v.abs()),
         entry_price: positive(&dto.avg_price).ok_or(())?,
-        mark_price: marks.get(&dto.symbol).copied(),
+        mark_price: positive(&dto.mark_price).or_else(|| marks.get(&dto.symbol).copied()),
         // Zero (and a negative figure) is how a venue says there is none.
         liquidation_price: positive(&dto.liquidation_price),
         leverage: positive(&dto.leverage),
@@ -77,6 +77,11 @@ fn settle_of(symbol: &str) -> String {
 
 pub fn margin_from(dto: &MarginDto, account: &AccountId) -> Option<MarginSummary> {
     if dto.asset.is_empty() {
+        return None;
+    }
+    // A settlement asset the account never held is listed with every figure empty.
+    let figures = [&dto.balance, &dto.equity, &dto.available_margin];
+    if figures.iter().all(|text| text.is_empty()) {
         return None;
     }
     Some(MarginSummary {
@@ -123,9 +128,13 @@ pub fn spec_from(dto: &ContractDto, now_ms: i64) -> Option<ProductSpec> {
     })
 }
 
-/// The futures lists write `PARTIALLYFILLED` where the spot ones write `PARTIALLY_FILLED`.
+/// The futures lists write `PARTIALLYFILLED` where the spot ones write `PARTIALLY_FILLED`, and
+/// call a resting order `PENDING` as well as `NEW`.
 fn swap_status(text: &str) -> OrderStatus {
-    if text.eq_ignore_ascii_case("PARTIALLYFILLED") {
+    if ["PARTIALLYFILLED", "PENDING"]
+        .iter()
+        .any(|resting| text.eq_ignore_ascii_case(resting))
+    {
         OrderStatus::Open
     } else {
         status(text)
@@ -140,8 +149,8 @@ pub fn order_from(dto: &SwapOrderDto) -> Option<LiveOrder> {
     let order_type = match dto.kind.to_ascii_uppercase().as_str() {
         "MARKET" => OrderType::Market,
         "LIMIT" => OrderType::Limit,
-        "STOP" => OrderType::StopLimit,
-        "STOP_MARKET" => OrderType::StopMarket,
+        "STOP" | "TRIGGER_LIMIT" => OrderType::StopLimit,
+        "STOP_MARKET" | "TRIGGER_MARKET" => OrderType::StopMarket,
         "TAKE_PROFIT" => OrderType::TakeProfit,
         "TAKE_PROFIT_MARKET" => OrderType::TakeProfitMarket,
         _ => OrderType::Other,

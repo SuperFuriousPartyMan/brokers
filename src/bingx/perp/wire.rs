@@ -1,5 +1,6 @@
 //! The JSON shapes of BingX's perpetual futures endpoints, from the swap pages of BingX's
-//! `api-ai-skills` repository (read 2026-12-27). **None was read with a key**, so they are
+//! `api-ai-skills` repository (read 2026-12-27). The public ones were also read from the
+//! service on 2026-12-28. **None was read with a key**, so they are
 //! tolerant about what may be missing and strict about what must not be guessed.
 
 use serde::Deserialize;
@@ -35,6 +36,8 @@ pub struct PositionDto {
     pub avg_price: String,
     #[serde(deserialize_with = "text")]
     pub leverage: String,
+    #[serde(deserialize_with = "text")]
+    pub mark_price: String,
     #[serde(deserialize_with = "text")]
     pub currency: String,
 }
@@ -88,9 +91,11 @@ pub struct MarkDto {
 pub struct BookDto {
     #[serde(deserialize_with = "text")]
     pub symbol: String,
-    #[serde(deserialize_with = "text")]
+    /// The one list here that writes its names with underscores, as read from the public
+    /// service on 2026-12-28.
+    #[serde(deserialize_with = "text", rename = "bid_price")]
     pub bid_price: String,
-    #[serde(deserialize_with = "text")]
+    #[serde(deserialize_with = "text", rename = "ask_price")]
     pub ask_price: String,
     #[serde(deserialize_with = "text")]
     pub time: String,

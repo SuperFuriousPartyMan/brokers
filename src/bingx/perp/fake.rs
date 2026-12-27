@@ -133,13 +133,24 @@ fn number(params: &[(String, String)], name: &str) -> Option<i64> {
         .and_then(|(_, value)| value.parse().ok())
 }
 
-fn route(account: &Account, path: &str, params: &[(String, String)]) -> Reply {
-    let symbol = params
+const WEEK_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+fn value_of<'a>(params: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    params
         .iter()
-        .find(|(key, _)| key == "symbol")
-        .map(|(_, value)| value.as_str());
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
+}
+
+fn route(account: &Account, path: &str, params: &[(String, String)]) -> Reply {
+    let symbol = value_of(params, "symbol");
     let time_of = |row: &Value, name: &str| row[name].as_i64().unwrap_or(0);
-    let open = |row: &&Value| matches!(row["status"].as_str(), Some("NEW" | "PARTIALLYFILLED"));
+    let open = |row: &&Value| {
+        matches!(
+            row["status"].as_str(),
+            Some("NEW" | "PENDING" | "PARTIALLYFILLED")
+        )
+    };
     match path {
         "/openApi/swap/v2/server/time" => success(&json!({
             "serverTime": crate::adapter::Clock::now_ms(&crate::adapter::SystemClock)
@@ -153,6 +164,9 @@ fn route(account: &Account, path: &str, params: &[(String, String)]) -> Reply {
             "asset": "USDT", "balance": "1000.5", "equity": "999.25",
             "unrealizedProfit": "-1.25", "availableMargin": "819.25", "usedMargin": "180.0",
             "shortUid": UID
+        }, {
+            "asset": "USDC", "balance": "", "equity": "", "unrealizedProfit": "",
+            "availableMargin": "", "usedMargin": "", "shortUid": UID
         }])),
         "/openApi/swap/v2/user/positions" if account.refuse_positions => refusal(
             100_004,
@@ -166,10 +180,12 @@ fn route(account: &Account, path: &str, params: &[(String, String)]) -> Reply {
             "symbol": "BTC-USDT", "quantityPrecision": 4, "pricePrecision": 1,
             "tradeMinQuantity": 0.0001, "tradeMinUSDT": 2, "status": 1
         }])),
-        "/openApi/swap/v2/quote/bookTicker" => success(&json!({
-            "symbol": "BTC-USDT", "bidPrice": "89999.5", "askPrice": "90000.5",
+        // As the public service writes it.
+        "/openApi/swap/v2/quote/bookTicker" => success(&json!({"book_ticker": {
+            "symbol": "BTC-USDT", "bid_price": 89999.5, "bid_qty": 29.8239,
+            "ask_price": 90000.5, "ask_qty": 19.7045, "lastUpdateId": 788571477,
             "time": crate::adapter::Clock::now_ms(&crate::adapter::SystemClock)
-        })),
+        }})),
         "/openApi/swap/v2/user/commissionRate" => success(&json!({"commission": {
             "takerCommissionRate": 0.0005, "makerCommissionRate": 0.0002
         }})),
@@ -179,12 +195,19 @@ fn route(account: &Account, path: &str, params: &[(String, String)]) -> Reply {
         "/openApi/swap/v2/trade/allOrders" => {
             let from = number(params, "startTime").unwrap_or(0);
             let to = number(params, "endTime").unwrap_or(i64::MAX);
-            if to.saturating_sub(from) > 7 * 24 * 60 * 60 * 1000 {
+            if to.saturating_sub(from) > WEEK_MS {
                 return refusal(109_400, "the query range is more than seven days");
             }
-            success(&json!({"orders": account.orders.iter()
+            let mut rows: Vec<&Value> = account
+                .orders
+                .iter()
                 .filter(|row| (from..=to).contains(&time_of(row, "time")))
-                .collect::<Vec<_>>()}))
+                .collect();
+            rows.sort_by_key(|row| row["orderId"].as_i64());
+            // The newest of too many, oldest of them first.
+            let limit = number(params, "limit").unwrap_or(500) as usize;
+            rows.drain(..rows.len().saturating_sub(limit));
+            success(&json!({"orders": rows}))
         }
         "/openApi/swap/v2/trade/order" => {
             match account.orders.iter().find(|row| {
@@ -195,14 +218,27 @@ fn route(account: &Account, path: &str, params: &[(String, String)]) -> Reply {
                 None => refusal(100_404, "Order not exist"),
             }
         }
+        // As documented: a week, after `startTs` and up to `endTs`, one settlement asset (USDT
+        // unless named), oldest first, so a page too short leaves out the newest.
         "/openApi/swap/v2/trade/fillHistory" => {
+            let week = crate::adapter::Clock::now_ms(&crate::adapter::SystemClock) - WEEK_MS;
+            let from = number(params, "startTs").unwrap_or(0).max(week);
             let to = number(params, "endTs").unwrap_or(i64::MAX);
-            let rows: Vec<&Value> = account
+            let currency = value_of(params, "currency").unwrap_or("USDT");
+            let mut rows: Vec<&Value> = account
                 .fills
                 .iter()
-                .filter(|row| time_of(row, "filledTime") <= to)
+                .filter(|row| {
+                    let time = time_of(row, "filledTime");
+                    time > from && time <= to
+                })
+                .filter(|row| row["commissionAsset"].as_str().unwrap_or("USDT") == currency)
+                .filter(|row| symbol.is_none_or(|s| row["symbol"].as_str() == Some(s)))
                 .collect();
-            success(&json!({"fill_history_orders": rows, "total": rows.len()}))
+            rows.sort_by_key(|row| time_of(row, "filledTime"));
+            let total = rows.len();
+            rows.truncate(number(params, "pageSize").unwrap_or(100) as usize);
+            success(&json!({"fill_history_orders": rows, "total": total}))
         }
         _ => Reply::json(404, "{}"),
     }

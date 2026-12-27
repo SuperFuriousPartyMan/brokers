@@ -156,6 +156,7 @@ fn a_position_that_cannot_be_read_is_an_error_not_a_closed_position() {
 fn margin_is_the_venues_own_figures() {
     let fake = FakePerp::start();
     let margin = connect(&fake).margin().unwrap();
+    assert_eq!(margin.len(), 1, "an asset never held is not listed");
     assert_eq!(margin[0].asset, "USDT");
     assert_eq!(margin[0].equity, Some(d("999.25")));
     assert_eq!(margin[0].available_margin, Some(d("819.25")));
@@ -215,12 +216,13 @@ fn finished_orders_are_listed_a_week_at_a_time() {
 #[test]
 fn fills_are_newest_first_and_page_backwards() {
     let fake = FakePerp::start();
+    let base = now() - 10_000;
     fake.with_account(|a| {
         a.fills = (1..=3)
             .map(|n| {
                 json!({"symbol": "BTC-USDT", "tradeId": n, "orderId": 7, "side": "BUY",
                     "price": "90000", "qty": "0.01", "commission": "-0.45", "role": "taker",
-                    "filledTime": 1000 * n})
+                    "filledTime": base + 1000 * n})
             })
             .collect();
     });
@@ -232,13 +234,13 @@ fn fills_are_newest_first_and_page_backwards() {
     let first = connection.fills(&filter, None).unwrap();
     assert_eq!(
         first.items.iter().map(|f| f.time_ms).collect::<Vec<_>>(),
-        [3000, 2000]
+        [base + 3000, base + 2000]
     );
     assert_eq!(first.items[0].fee, d("0.45"));
     let second = connection
         .fills(&filter, first.next_cursor.as_deref())
         .unwrap();
-    assert_eq!(second.items[0].time_ms, 1000);
+    assert_eq!(second.items[0].time_ms, base + 1000);
     assert_eq!(second.next_cursor, None);
 }
 
@@ -392,11 +394,12 @@ fn a_position_that_cannot_be_read_does_not_hold_back_the_rest_of_the_account() {
 #[test]
 fn fills_of_one_millisecond_are_not_lost_between_pages() {
     let fake = FakePerp::start();
+    let time = now() - 1000;
     fake.with_account(|a| {
         a.fills = (1..=3)
             .map(|n| {
                 json!({"symbol": "BTC-USDT", "tradeId": n, "orderId": 7, "side": "BUY",
-                    "price": "90000", "qty": "0.01", "filledTime": 1000})
+                    "price": "90000", "qty": "0.01", "filledTime": time})
             })
             .collect();
     });
@@ -411,4 +414,130 @@ fn fills_of_one_millisecond_are_not_lost_between_pages() {
         .unwrap();
     assert_eq!((first.items.len(), second.items.len()), (2, 1));
     assert!(!first.items.contains(&second.items[0]));
+}
+
+fn fill(n: i64, symbol: &str, currency: &str, time_ms: i64) -> serde_json::Value {
+    json!({"symbol": symbol, "tradeId": n, "orderId": n, "side": "BUY", "price": "90000",
+        "qty": "0.01", "commissionAsset": currency, "filledTime": time_ms})
+}
+
+/// Every page of a list.
+fn all_fills(connection: &dyn Connection, filter: &FillFilter) -> Vec<i64> {
+    let mut times = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..50 {
+        let page = connection.fills(filter, cursor.as_deref()).unwrap();
+        times.extend(page.items.iter().map(|f| f.time_ms));
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            return times;
+        }
+    }
+    panic!("the list never ends");
+}
+
+#[test]
+fn more_fills_than_one_answer_holds_are_all_listed_newest_first() {
+    let fake = FakePerp::start();
+    let base = now() - 6 * 24 * 60 * 60 * 1000;
+    // Uneven, with a crowd at the new end.
+    let times: Vec<i64> = (0..1200)
+        .map(|n| base + n * 60_000)
+        .chain((0..1500).map(|n| now() - 100_000 + n * 50))
+        .collect();
+    fake.with_account(|a| {
+        a.fills = times
+            .iter()
+            .enumerate()
+            .map(|(n, time)| fill(n as i64, "BTC-USDT", "USDT", *time))
+            .collect();
+    });
+    let filter = FillFilter {
+        limit: 1000,
+        ..FillFilter::default()
+    };
+    let listed = all_fills(connect(&fake).as_ref(), &filter);
+    let mut expected = times.clone();
+    expected.sort_by_key(|t| std::cmp::Reverse(*t));
+    assert_eq!(listed, expected);
+}
+
+#[test]
+fn fills_of_every_settlement_asset_are_listed() {
+    let fake = FakePerp::start();
+    let time = now() - 1000;
+    fake.with_account(|a| {
+        a.fills = vec![
+            fill(1, "BTC-USDT", "USDT", time),
+            fill(2, "ETH-USDC", "USDC", time - 1000),
+            fill(3, "BTC-USDT", "VST", time - 2000),
+        ];
+    });
+    let connection = connect(&fake);
+    let filter = FillFilter::default();
+    assert_eq!(all_fills(connection.as_ref(), &filter), [time, time - 1000]);
+    let usdc = FillFilter {
+        product: Some(ProductId::new("ETH-USDC")),
+        ..FillFilter::default()
+    };
+    assert_eq!(all_fills(connection.as_ref(), &usdc), [time - 1000]);
+    let demo = BingxPerpDemo
+        .connect(&fake::credentials(), &fake.env())
+        .expect("connect");
+    assert_eq!(all_fills(demo.as_ref(), &filter), [time - 2000]);
+}
+
+#[test]
+fn more_finished_orders_than_one_answer_holds_are_all_listed() {
+    let fake = FakePerp::start();
+    let base = now() - 60 * 60 * 1000;
+    fake.with_account(|a| {
+        a.orders = (0..2500)
+            .map(|n| fake::order(n, "LIMIT", "FILLED", "0", base + n * 1000))
+            .collect();
+    });
+    let connection = connect(&fake);
+    let mut seen = std::collections::HashSet::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let page = connection
+            .order_history(&HistoryFilter::default(), cursor.as_deref())
+            .unwrap();
+        for order in page.items {
+            assert!(seen.insert(order.id), "listed twice");
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen.len(), 2500);
+}
+
+#[test]
+fn a_pending_order_rests_and_a_trigger_order_keeps_its_prices() {
+    let fake = FakePerp::start();
+    fake.with_account(|a| {
+        a.orders = vec![
+            fake::order(1, "LIMIT", "PENDING", "", now()),
+            fake::order(2, "TRIGGER_LIMIT", "NEW", "80000", now()),
+            fake::order(3, "TRIGGER_MARKET", "NEW", "80000", now()),
+        ];
+    });
+    let orders = connect(&fake).open_orders().unwrap();
+    assert_eq!(orders[0].status, OrderStatus::Open);
+    assert_eq!(orders[1].order_type, OrderType::StopLimit);
+    assert_eq!(orders[1].limit_price, Some(d("95000.0")));
+    assert_eq!(orders[2].order_type, OrderType::StopMarket);
+    assert_eq!(orders[2].stop_price, Some(d("80000")));
+}
+
+#[test]
+fn a_quote_is_read_as_the_public_service_writes_it() {
+    let fake = FakePerp::start();
+    let quote = connect(&fake).quote(&ProductId::new("BTC-USDT")).unwrap();
+    assert_eq!(
+        (quote.bid, quote.ask),
+        (Some(d("89999.5")), Some(d("90000.5")))
+    );
 }
