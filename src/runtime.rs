@@ -934,16 +934,29 @@ impl Worker {
             self.set_status(Status::Syncing);
         }
         let now = self.config.env.clock.now_ms();
+        let mut unread_fills = None;
         let result = (|| -> Result<_> {
             let balances = connection.balances()?;
             let open = connection.open_orders()?;
-            let fills = connection.fills(
+            let fills = match connection.fills(
                 &FillFilter {
                     limit: 100,
                     ..FillFilter::default()
                 },
                 None,
-            )?;
+            ) {
+                Ok(page) => page.items,
+                // Where positions are held, a list of past trades that cannot be read must not
+                // hide them. A lost key or a block still ends the read.
+                Err(error)
+                    if self.broker.descriptor().positions
+                        && matches!(error.kind, ErrorKind::Invalid | ErrorKind::NotFound) =>
+                {
+                    unread_fills = Some(error);
+                    Vec::new()
+                }
+                Err(error) => return Err(error),
+            };
             let products = if self
                 .catalogue_ms
                 .is_none_or(|at| now - at > CATALOGUE_TTL_MS)
@@ -957,7 +970,7 @@ impl Worker {
             } else {
                 None
             };
-            Ok((balances, open, fills.items, products, fees))
+            Ok((balances, open, fills, products, fees))
         })();
 
         let (balances, open, fills, products, fees) = match result {
@@ -993,6 +1006,9 @@ impl Worker {
         self.last_sync_ms = now;
         self.snapshot.last_sync_ms = Some(now);
         self.snapshot.last_error = None;
+        if let Some(error) = &unread_fills {
+            self.note_error(error);
+        }
         // Read on their own: a position that cannot be read must not hold back orders and fills.
         if self.broker.descriptor().positions {
             self.read_holdings(connection.as_ref(), now);

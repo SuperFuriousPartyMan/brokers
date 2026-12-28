@@ -485,6 +485,11 @@ impl Connection for PerpConnection {
                 Ok((all, full))
             })?;
             let mut items: Vec<LiveFill> = list.iter().filter_map(fill_from).collect();
+            // One odd row is left out. None readable means the shape is not what is expected,
+            // which must not look like an account that never traded.
+            if items.is_empty() && !list.is_empty() {
+                return Err(unreadable("the trades"));
+            }
             items.sort_by(|a, b| (b.time_ms, &b.id).cmp(&(a.time_ms, &a.id)));
             if let Some((time, id)) = &after {
                 items.retain(|fill| (fill.time_ms, &fill.id) < (*time, id));

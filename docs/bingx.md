@@ -159,7 +159,8 @@ envelope.
   (BingX checks the time before it does anything).
 * `100410` and `109429` and HTTP `418`/`429` are rate limits. BingX blocks the endpoint for a fixed
   **300 seconds** when a limit is exceeded and says so as "(in Ns)": the wait is read from the
-  message, or 300 s. A rate-limited write is **never resent**.
+  message, or 300 s. A `100410` naming no time at all is a momentary throttle and waits only the
+  runtime's few seconds. A rate-limited write is **never resent**.
 * The adapter spaces requests 250 ms apart (4 a second). BingX's limits: 10 order creations a
   second, 5 cancels, 5 trade-list reads a second, 2 commission-rate reads a second, 1 market-list
   read a second per address.

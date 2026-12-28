@@ -588,3 +588,22 @@ fn a_stream_key_that_cannot_be_asked_for_is_not_worded_as_an_order() {
     assert_eq!(error.kind, ErrorKind::Transient);
     assert!(!error.to_string().contains("order"), "{error}");
 }
+
+#[test]
+fn fills_that_cannot_be_read_are_said_and_do_not_hide_the_positions() {
+    let fake = FakePerp::start();
+    fake.with_account(|a| {
+        a.positions = vec![fake::position("BTC-USDT", "LONG", "0.01", 72_000.0)];
+        // A row of some other shape: no side, no quantity.
+        a.fills = vec![json!({"symbol": "BTC-USDT", "orderId": 1, "price": "1",
+            "filledTime": now() - 1_000})];
+    });
+    let error = connect(&fake)
+        .fills(&FillFilter::default(), None)
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Invalid);
+    let runtime = start(&fake);
+    let live = wait(&runtime, "live", |s| s.status == Status::Live);
+    assert_eq!(live.positions.len(), 1);
+    assert!(live.fills.is_empty() && live.last_error.is_some());
+}

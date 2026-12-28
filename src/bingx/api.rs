@@ -294,12 +294,18 @@ fn stated_wait_ms(msg: &str) -> Option<u64> {
         .then(|| seconds.saturating_mul(1000).min(MAX_WAIT_MS))
 }
 
-/// `100410` comes in two forms: a block, which states its wait, and a momentary throttle, which
-/// states none and is left to the caller's own short backoff.
+/// `100410` comes in two forms: a block, which says when it ends, and a momentary throttle, which
+/// names no time and is left to the caller's own short backoff. A message with any figure or with
+/// "unblock" in it is taken for a block: asking again during one is how it grows longer.
 fn rate_limited(code: i64, msg: &str) -> BrokerError {
     BrokerError::new(
         ErrorKind::RateLimited {
-            retry_after_ms: stated_wait_ms(msg).or((code != 100_410).then_some(BLOCK_MS)),
+            retry_after_ms: stated_wait_ms(msg).or_else(|| {
+                let momentary = code == 100_410
+                    && !msg.chars().any(|c| c.is_ascii_digit())
+                    && !msg.to_ascii_lowercase().contains("unblock");
+                (!momentary).then_some(BLOCK_MS)
+            }),
         },
         "BingX is rate limiting this account. Wait before trying again.",
     )
@@ -415,6 +421,17 @@ mod tests {
                 "{code}"
             );
         }
+    }
+
+    #[test]
+    fn a_block_that_names_only_when_it_ends_is_still_waited_out() {
+        let error = classify(100_410, "You will be unblocked after 1797949790285", false);
+        assert_eq!(
+            error.kind,
+            ErrorKind::RateLimited {
+                retry_after_ms: Some(BLOCK_MS)
+            }
+        );
     }
 
     #[test]
