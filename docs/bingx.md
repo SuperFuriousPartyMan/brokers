@@ -289,25 +289,28 @@ BingX.Net and the public and unsigned answers of both hosts (2026-12-28). Where 
 live answer won (the book ticker writes `bid_price`, `ask_price`). The fake in `bingx/perp/fake.rs`
 follows them; private answers are unconfirmed.
 
+Read again 2026-12-28, with [`docs-v3`](https://github.com/BingX-API/docs-v3), the source of BingX's
+reference pages: every endpoint below is marked **API Key Permission: Read** (opening the stream's
+listen key states none), and its example replies were read by the adapter's mapping without loss.
+
 | Read | Endpoint |
 | --- | --- |
 | Margin | `GET /openApi/swap/v3/user/balance` |
 | Positions | `GET /openApi/swap/v2/user/positions`, marks from the row's `markPrice`, else `quote/premiumIndex` |
 | Markets, prices | `quote/contracts`, `quote/bookTicker` |
 | Orders | `trade/openOrders`, `trade/order`, `trade/allOrders` (a week per request, 12 weeks; halved while 1000 rows come back) |
-| Fills | `trade/fillHistory`, per settlement currency: the last 7 days, oldest first, `startTs` exclusive, halved while 1000 rows come back |
+| Fills | `trade/fillHistory`, per settlement currency (the demo names none, as BingX lists only USDT and USDC here): the last 7 days, oldest first, `startTs` exclusive, halved while 1000 rows come back |
 | Stream | listen key on `swap-market`; a message only says something changed, and the account is read again |
 
 To check with a key, in this order:
 
-* a read-only key can connect and see positions (if not, which permission it needs);
+* a read-only key can connect and see positions, as the reference says it may;
 * `apiPermissions` and `uid` answer on the demo host;
 * the list shapes (`data` itself, or under `orders` / `fill_history_orders`);
 * the signs of `positionAmt` in one-way mode, and `liquidationPrice` for a cross position;
 * the fields of a fill (`tradeId`, `qty` or `volume`, the form of `filledTime`);
 * stop and take-profit orders carry `stopPrice`;
-* the demo account settles in `VST` in the balance, positions and fills.
-  BingX's reference names only USDT and USDC for `fillHistory`; a refusal of `VST` there would fail
-  the demo's whole sync;
-* `fillHistory` rows carry `side` and `qty` (its fields are taken from BingX.Net): a row without them
+* the demo account settles in `VST` in the balance and positions, and its fills are listed when no
+  currency is named;
+* `fillHistory` rows carry `side` and `qty`, as the reference's example does: a row without them
   is left out, so an empty Fills tab after a trade means the shape differs.

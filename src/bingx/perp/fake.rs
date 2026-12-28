@@ -224,7 +224,10 @@ fn route(account: &Account, path: &str, params: &[(String, String)]) -> Reply {
             let week = crate::adapter::Clock::now_ms(&crate::adapter::SystemClock) - WEEK_MS;
             let from = number(params, "startTs").unwrap_or(0).max(week);
             let to = number(params, "endTs").unwrap_or(i64::MAX);
-            let currency = value_of(params, "currency").unwrap_or("USDT");
+            let named = value_of(params, "currency");
+            if named.is_some_and(|c| c != "USDT" && c != "USDC") {
+                return Reply::json(200, r#"{"code":109400,"msg":"invalid currency"}"#);
+            }
             let mut rows: Vec<&Value> = account
                 .fills
                 .iter()
@@ -232,7 +235,11 @@ fn route(account: &Account, path: &str, params: &[(String, String)]) -> Reply {
                     let time = time_of(row, "filledTime");
                     time > from && time <= to
                 })
-                .filter(|row| row["commissionAsset"].as_str().unwrap_or("USDT") == currency)
+                // Unnamed is USDT, or on the demo host its own money: one account stands for both.
+                .filter(|row| {
+                    let asset = row["commissionAsset"].as_str().unwrap_or("USDT");
+                    named.map_or(asset == "USDT" || asset == "VST", |c| asset == c)
+                })
                 .filter(|row| symbol.is_none_or(|s| row["symbol"].as_str() == Some(s)))
                 .collect();
             rows.sort_by_key(|row| time_of(row, "filledTime"));

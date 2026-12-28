@@ -470,7 +470,6 @@ fn fills_of_every_settlement_asset_are_listed() {
         a.fills = vec![
             fill(1, "BTC-USDT", "USDT", time),
             fill(2, "ETH-USDC", "USDC", time - 1000),
-            fill(3, "BTC-USDT", "VST", time - 2000),
         ];
     });
     let connection = connect(&fake);
@@ -481,10 +480,17 @@ fn fills_of_every_settlement_asset_are_listed() {
         ..FillFilter::default()
     };
     assert_eq!(all_fills(connection.as_ref(), &usdc), [time - 1000]);
+}
+
+#[test]
+fn demo_fills_are_asked_for_without_naming_the_demo_money() {
+    let fake = FakePerp::start();
+    let time = now() - 1000;
+    fake.with_account(|a| a.fills = vec![fill(1, "BTC-USDT", "VST", time)]);
     let demo = BingxPerpDemo
         .connect(&fake::credentials(), &fake.env())
         .expect("connect");
-    assert_eq!(all_fills(demo.as_ref(), &filter), [time - 2000]);
+    assert_eq!(all_fills(demo.as_ref(), &FillFilter::default()), [time]);
 }
 
 #[test]
@@ -628,4 +634,18 @@ fn a_positions_error_is_gone_once_they_read_again() {
         runtime.want_positions();
         s.positions_ms.is_some() && s.last_error.is_none()
     });
+}
+
+/// The row BingX's own reference gives for `fillHistory`.
+#[test]
+fn the_fill_row_in_bingxs_reference_is_read() {
+    let row = json!({"symbol": "BTC-USDC", "qty": "0.0001", "quoteQty": "7.5586",
+        "role": "taker", "commission": "-0.003779", "commissionAsset": "USDC",
+        "price": "75586.05", "orderId": "2085388523196895233", "tradeId": "1110873278",
+        "filledTime": "2026-08-06T23:32:23.000+08:00", "clientOrderID": "",
+        "realisedPNL": "0.00000000", "side": "BUY", "positionSide": "LONG"});
+    let fill = super::mapping::fill_from(&serde_json::from_value(row).expect("row")).expect("fill");
+    assert_eq!(fill.time_ms, 1_786_030_343_000);
+    assert_eq!(fill.side, Side::Buy);
+    assert_eq!(fill.fee, Decimal::new(3_779, 6));
 }
