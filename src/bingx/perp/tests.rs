@@ -574,3 +574,17 @@ fn a_demo_position_that_names_no_money_settles_in_the_demos_own() {
         .unwrap();
     assert_eq!(positions[0].settle_asset, "VST");
 }
+
+#[test]
+fn a_stream_key_that_cannot_be_asked_for_is_not_worded_as_an_order() {
+    // Nothing listens here: the request cannot complete.
+    let api = crate::bingx::connection::open_api(
+        &fake::credentials(),
+        &Env::default(),
+        "http://127.0.0.1:9",
+        Duration::from_millis(1),
+    );
+    let error = api.create_listen_key().unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Transient);
+    assert!(!error.to_string().contains("order"), "{error}");
+}

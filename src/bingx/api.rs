@@ -190,6 +190,15 @@ impl Api {
     /// BingX answers a listen-key request made with a key it does not know with a bare 404 (read
     /// live, 2026-12-22): that is the key being refused.
     fn refine_listen_key(&self, error: BrokerError) -> BrokerError {
+        // A key request is a `POST` or `PUT`, so the client words its failure as an order's. It
+        // carries no order, and asking again does no harm.
+        if error.kind == ErrorKind::OutcomeUnknown {
+            return self.clean(BrokerError {
+                kind: ErrorKind::Transient,
+                user_text: "BingX's account stream could not be reached.".to_owned(),
+                ..error
+            });
+        }
         if error.kind == ErrorKind::NotFound && error.code.is_none() {
             return self.clean(BrokerError {
                 kind: ErrorKind::Auth,
