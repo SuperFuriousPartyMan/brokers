@@ -283,16 +283,18 @@ adapter refuses them too.
 the code and a test holds the demo venue to the `vst` hosts.
 
 **Nothing here was run with a key.** The fields are from the swap pages of
-[`api-ai-skills`](https://github.com/BingX-API/api-ai-skills) (read 2026-12-27), and the fake in
-`bingx/perp/fake.rs` is constructed from them.
+[`api-ai-skills`](https://github.com/BingX-API/api-ai-skills) (read 2026-12-27), compared with ccxt,
+BingX.Net and the public and unsigned answers of both hosts (2026-12-28). Where they differed the
+live answer won (the book ticker writes `bid_price`, `ask_price`). The fake in `bingx/perp/fake.rs`
+follows them; private answers are unconfirmed.
 
 | Read | Endpoint |
 | --- | --- |
 | Margin | `GET /openApi/swap/v3/user/balance` |
-| Positions | `GET /openApi/swap/v2/user/positions`, marks from `quote/premiumIndex` |
+| Positions | `GET /openApi/swap/v2/user/positions`, marks from the row's `markPrice`, else `quote/premiumIndex` |
 | Markets, prices | `quote/contracts`, `quote/bookTicker` |
-| Orders | `trade/openOrders`, `trade/order`, `trade/allOrders` (a week per request, 12 weeks) |
-| Fills | `trade/fillHistory` (the last 7 days, newest 1000) |
+| Orders | `trade/openOrders`, `trade/order`, `trade/allOrders` (a week per request, 12 weeks; halved while 1000 rows come back) |
+| Fills | `trade/fillHistory`, per settlement currency: the last 7 days, oldest first, `startTs` exclusive, halved while 1000 rows come back |
 | Stream | listen key on `swap-market`; a message only says something changed, and the account is read again |
 
 To check with a key, in this order:
