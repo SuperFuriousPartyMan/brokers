@@ -685,6 +685,8 @@ struct Worker {
     refetch: Vec<Refetch>,
 
     needs_resync: bool,
+    /// What the last failed read of positions said, while it has not succeeded since.
+    holdings_error: Option<String>,
     stream_was_down: bool,
     synced_once: bool,
     last_sync_ms: i64,
@@ -742,6 +744,7 @@ impl Worker {
             journal_error,
             refetch: Vec::new(),
             needs_resync: false,
+            holdings_error: None,
             stream_was_down: false,
             synced_once: false,
             last_sync_ms: 0,
@@ -1075,6 +1078,14 @@ impl Worker {
         self.snapshot.margin = margin;
         self.snapshot.positions_ms = Some(now);
         self.positions_tried_ms = now;
+        // What a failed read of them said is no longer so; any other error stays.
+        if self
+            .holdings_error
+            .take()
+            .is_some_and(|said| self.snapshot.last_error.as_ref() == Some(&said))
+        {
+            self.snapshot.last_error = None;
+        }
         self.dirty = true;
     }
 
@@ -1114,6 +1125,7 @@ impl Worker {
                     self.positions_tried_ms = now.saturating_add(wait);
                 }
                 self.note_error(&error);
+                self.holdings_error = self.snapshot.last_error.clone();
             }
         }
     }

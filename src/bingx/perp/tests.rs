@@ -607,3 +607,25 @@ fn fills_that_cannot_be_read_are_said_and_do_not_hide_the_positions() {
     assert_eq!(live.positions.len(), 1);
     assert!(live.fills.is_empty() && live.last_error.is_some());
 }
+
+#[test]
+fn a_positions_error_is_gone_once_they_read_again() {
+    let fake = FakePerp::start();
+    fake.with_account(|a| a.refuse_positions = true);
+    let mut config = RuntimeConfig::new(
+        fake.env(),
+        Arc::new(MemoryJournal::new()),
+        Arc::new(Quiet),
+        Arc::new(Quiet),
+    )
+    .fast();
+    // No full read, which clears every error, may come to the rescue.
+    config.safety_poll = Duration::from_secs(3_600);
+    let runtime = BrokerRuntime::start(&BingxPerp, fake::credentials(), config);
+    wait(&runtime, "refused", |s| s.last_error.is_some());
+    fake.with_account(|a| a.refuse_positions = false);
+    wait(&runtime, "read again", |s| {
+        runtime.want_positions();
+        s.positions_ms.is_some() && s.last_error.is_none()
+    });
+}
