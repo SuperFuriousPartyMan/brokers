@@ -234,10 +234,15 @@ impl Connection for PerpConnection {
             self.marks()
         };
         let account = self.account_id();
+        // The demo settles every market in its own money, whatever the market's name says.
+        let settles_in = match self.currencies {
+            [only] => Some(*only),
+            _ => None,
+        };
         let mut positions = Vec::new();
         for dto in &list {
-            let position =
-                position_from(dto, &account, &marks).map_err(|()| unreadable("a position"))?;
+            let position = position_from(dto, &account, &marks, settles_in)
+                .map_err(|()| unreadable("a position"))?;
             positions.extend(position);
         }
         // BingX states no order for the list, and rows that trade places between reads would be

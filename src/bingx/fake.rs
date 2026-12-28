@@ -628,7 +628,8 @@ pub(super) fn listen_key(
         "PUT" => match value_of(params, "listenKey") {
             Some(key) if keys.lock().expect("keys").contains(key) => {
                 state.keys_extended.push(key.to_owned());
-                Reply::json(200, "{}")
+                // As BingX answers it: the status alone.
+                Reply::json(200, "")
             }
             _ => Reply::json(404, ""),
         },

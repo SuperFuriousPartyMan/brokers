@@ -24,6 +24,7 @@ pub fn position_from(
     dto: &PositionDto,
     account: &AccountId,
     marks: &HashMap<String, Decimal>,
+    settles_in: Option<&str>,
 ) -> Result<Option<Position>, ()> {
     let amount = parse_decimal(&dto.position_amt).ok_or(())?;
     if amount.is_zero() {
@@ -60,7 +61,7 @@ pub fn position_from(
         unrealized_pnl: parse_decimal(&dto.unrealized_profit),
         realized_pnl: parse_decimal(&dto.realised_profit),
         settle_asset: if dto.currency.is_empty() {
-            settle_of(&dto.symbol)
+            settles_in.map_or_else(|| settle_of(&dto.symbol), str::to_owned)
         } else {
             dto.currency.clone()
         },
@@ -183,8 +184,10 @@ pub fn order_from(dto: &SwapOrderDto) -> Option<LiveOrder> {
         stop_direction: None,
         post_only: false,
         filled_size,
-        filled_value: positive(&dto.cum_quote)
-            .or_else(|| average_price.and_then(|price| price.checked_mul(filled_size)))
+        // BingX rounds `cumQuote` to whole units, so the average price is the better figure.
+        filled_value: average_price
+            .and_then(|price| price.checked_mul(filled_size))
+            .or_else(|| positive(&dto.cum_quote))
             .unwrap_or(Decimal::ZERO),
         average_price,
         fees: parse_decimal(&dto.commission).map_or(Decimal::ZERO, |fee| fee.abs()),

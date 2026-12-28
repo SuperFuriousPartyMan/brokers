@@ -306,3 +306,7 @@ To check with a key, in this order:
 * the fields of a fill (`tradeId`, `qty` or `volume`, the form of `filledTime`);
 * stop and take-profit orders carry `stopPrice`;
 * the demo account settles in `VST` in the balance, positions and fills.
+  BingX's reference names only USDT and USDC for `fillHistory`; a refusal of `VST` there would fail
+  the demo's whole sync;
+* `fillHistory` rows carry `side` and `qty` (its fields are taken from BingX.Net): a row without them
+  is left out, so an empty Fills tab after a trade means the shape differs.

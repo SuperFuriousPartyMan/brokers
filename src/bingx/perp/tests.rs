@@ -541,3 +541,36 @@ fn a_quote_is_read_as_the_public_service_writes_it() {
         (Some(d("89999.5")), Some(d("90000.5")))
     );
 }
+
+#[test]
+fn a_filled_value_comes_from_the_average_price_not_the_rounded_cum_quote() {
+    let fake = FakePerp::start();
+    fake.with_account(|a| {
+        let mut row = fake::order(1, "MARKET", "FILLED", "", now());
+        row["executedQty"] = json!("0.0001");
+        row["avgPrice"] = json!("81740.0");
+        // As BingX writes it: whole units.
+        row["cumQuote"] = json!("8");
+        a.orders = vec![row];
+    });
+    let history = connect(&fake)
+        .order_history(&HistoryFilter::default(), None)
+        .unwrap();
+    assert_eq!(history.items[0].filled_value, d("8.174"));
+}
+
+#[test]
+fn a_demo_position_that_names_no_money_settles_in_the_demos_own() {
+    let fake = FakePerp::start();
+    fake.with_account(|a| {
+        let mut row = fake::position("BTC-USDT", "LONG", "0.01", 1.0);
+        row.as_object_mut().unwrap().remove("currency");
+        a.positions = vec![row];
+    });
+    let positions = BingxPerpDemo
+        .connect(&fake::credentials(), &fake.env())
+        .expect("connect")
+        .positions()
+        .unwrap();
+    assert_eq!(positions[0].settle_asset, "VST");
+}
