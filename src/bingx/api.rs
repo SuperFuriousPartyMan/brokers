@@ -336,7 +336,7 @@ fn classify_kind(code: i64, msg: &str, write: bool) -> BrokerError {
         ),
         100_004 => BrokerError::new(
             ErrorKind::Permission,
-            "This API key lacks a permission for that. In BingX's API settings enable spot trading to place orders.",
+            "This API key lacks a permission for that. Check the key's permissions in BingX's API settings.",
         ),
         // The clock, or (the same code, other words) a limit on pending orders.
         100_421 if msg.to_ascii_lowercase().contains("timestamp") => {
