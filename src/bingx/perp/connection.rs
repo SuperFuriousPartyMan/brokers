@@ -41,6 +41,7 @@ const PREMIUM: &str = "/openApi/swap/v2/quote/premiumIndex";
 const BOOK: &str = "/openApi/swap/v2/quote/bookTicker";
 const ORDER: &str = "/openApi/swap/v2/trade/order";
 const OPEN_ORDERS: &str = "/openApi/swap/v2/trade/openOrders";
+const DEMO_ASSET: &str = "VST";
 const ALL_ORDERS: &str = "/openApi/swap/v2/trade/allOrders";
 const FILL_HISTORY: &str = "/openApi/swap/v2/trade/fillHistory";
 
@@ -460,11 +461,14 @@ impl Connection for PerpConnection {
                 let mut full = false;
                 for currency in &currencies {
                     let mut query = vec![
-                        ("currency", *currency),
                         ("startTs", begin.as_str()),
                         ("pageIndex", "1"),
                         ("pageSize", size.as_str()),
                     ];
+                    // BingX names only USDT and USDC here: the demo host is asked for none.
+                    if *currency != DEMO_ASSET {
+                        query.push(("currency", *currency));
+                    }
                     if let Some(symbol) = symbol {
                         query.push(("symbol", symbol));
                     }
