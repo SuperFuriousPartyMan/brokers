@@ -27,6 +27,10 @@ pub fn all() -> Vec<&'static dyn Broker> {
         &crate::bybit::Bybit,
         #[cfg(feature = "bingx")]
         &crate::bingx::Bingx,
+        #[cfg(feature = "bingx")]
+        &crate::bingx::perp::BingxPerp,
+        #[cfg(feature = "bingx")]
+        &crate::bingx::perp::BingxPerpDemo,
         #[cfg(feature = "bitget")]
         &crate::bitget::Bitget,
         #[cfg(feature = "bitget")]

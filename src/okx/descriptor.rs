@@ -90,6 +90,8 @@ pub static DESCRIPTOR: Descriptor = Descriptor {
     // not yet against a real key.
     experimental: true,
     us_only: false,
+    positions: false,
+    read_only: false,
     // OKX limits per API key and per endpoint: orders 60 requests per 2 seconds, order lists and
     // balances 5 to 20 per 2 seconds. A gap of 250 ms keeps one sync (about five calls) and a burst
     // of cancels under the tightest of them.

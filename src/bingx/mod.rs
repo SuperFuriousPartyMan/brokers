@@ -1,8 +1,8 @@
-//! BingX spot. The only module that names BingX.
+//! BingX: spot here, perpetual futures (read only) in [`perp`]. The only module that names BingX.
 //!
 //! Base `https://open-api.bingx.com`; the account stream is the user-data WebSocket at
-//! `wss://open-api-ws.bingx.com/market` with a listen key (see `stream.rs`). This is the spot API
-//! only: no perpetual futures, no standard futures, no transfers or withdrawals. Authentication is
+//! `wss://open-api-ws.bingx.com/market` with a listen key (see `stream.rs`). Neither venue knows
+//! standard futures, transfers or withdrawals. Authentication is
 //! an API key and its secret: every private request carries the key in a header, a timestamp and a
 //! signature, an HMAC-SHA256 of the request's sorted parameters (see [`signer`]).
 
@@ -13,6 +13,7 @@ mod descriptor;
 pub mod fake;
 mod mapping;
 mod orders;
+pub mod perp;
 pub mod signer;
 mod stream;
 mod wire;

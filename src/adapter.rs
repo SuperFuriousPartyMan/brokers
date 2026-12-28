@@ -15,6 +15,7 @@ use crate::model::orders::{
     OrderPreview, Page, PlacedOrder,
 };
 use crate::model::pending::PendingSubmission;
+use crate::model::position::{MarginSummary, Position};
 use crate::model::types::{
     AccountRef, Balance, BrokerId, ClientOrderId, LiveFill, LiveOrder, OrderDraft, OrderId,
     Permissions, ProductId, ProductSpec, Quote,
@@ -104,6 +105,12 @@ pub struct Descriptor {
     /// Whether the broker offers this API to customers in the United States only, so the
     /// interface can say so before anyone makes a key.
     pub us_only: bool,
+    /// Whether the account holds positions on margin ([`Connection::positions`],
+    /// [`Connection::margin`]) and not spot balances.
+    pub positions: bool,
+    /// Whether this adapter only reads. No order is placed, changed or cancelled through it, and
+    /// the interface offers none of that.
+    pub read_only: bool,
     /// The smallest gap between two requests to this broker's private endpoints.
     pub min_request_gap_ms: u64,
 }
@@ -357,6 +364,16 @@ pub trait Connection: Send + Sync {
     /// Every holding in the credential's account(s), available and held separately.
     fn balances(&self) -> Result<Vec<Balance>>;
 
+    /// Every open position, for a venue whose [`Descriptor::positions`] is set.
+    fn positions(&self) -> Result<Vec<Position>> {
+        Ok(Vec::new())
+    }
+
+    /// The margin behind the positions, one entry for each settlement asset.
+    fn margin(&self) -> Result<Vec<MarginSummary>> {
+        Ok(Vec::new())
+    }
+
     /// Every market the account may see, with its rules.
     fn products(&self) -> Result<Vec<ProductSpec>>;
 
@@ -482,6 +499,8 @@ mod tests {
             real_money: true,
             experimental: false,
             us_only: false,
+            positions: false,
+            read_only: false,
             min_request_gap_ms: 100,
         }
     }

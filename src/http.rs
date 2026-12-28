@@ -382,6 +382,21 @@ impl HttpClient {
         self.once(method, path, query, Payload::None, true)
     }
 
+    /// As [`HttpClient::write_query`], for a request a venue answers with its status alone: an
+    /// empty 2xx is `null`, and a body it does send is read.
+    pub fn write_acknowledged(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<Value> {
+        let (status, text) = self.send(method, path, query, Payload::None, true)?;
+        if text.trim().is_empty() {
+            return Ok(Value::Null);
+        }
+        self.json(method, path, status, &text, true)
+    }
+
     fn read(
         &self,
         method: &str,
@@ -459,7 +474,18 @@ impl HttpClient {
         if status == 204 && text.trim().is_empty() {
             return Ok(Value::Null);
         }
-        serde_json::from_str(&text).map_err(|_| {
+        self.json(method, path, status, &text, write)
+    }
+
+    fn json(
+        &self,
+        method: &str,
+        path: &str,
+        status: u16,
+        text: &str,
+        write: bool,
+    ) -> Result<Value> {
+        serde_json::from_str(text).map_err(|_| {
             let detail = self.detail(method, path, status, "body is not JSON");
             if write {
                 // The broker answered success and we cannot read what it said: it may well

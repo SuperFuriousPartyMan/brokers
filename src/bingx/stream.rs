@@ -91,6 +91,18 @@ pub(super) struct Config {
     pub network: Arc<dyn Network>,
     /// How long a listen key is used before it is extended.
     pub keepalive: Duration,
+    pub feed: Feed,
+}
+
+/// Which account the socket reports.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Feed {
+    /// The spot account: order reports, after a subscription.
+    Spot,
+    /// The perpetual futures account. Nothing is subscribed to: the server pushes by itself. Its
+    /// messages carry too little to draw an order or a position from, so each only says that
+    /// something changed, and the runtime reads the account again.
+    Swap,
 }
 
 pub(super) fn spawn(config: Config, sink: Arc<dyn EventSink>) -> StreamHandle {
@@ -182,10 +194,16 @@ fn session(
             Ok(connected) => connected,
             Err(error) => return Ended::Failed(format!("could not connect: {error}")),
         };
-    let (subscription, message) = subscribe_message();
-    if let Err(error) = socket.send(Message::text(message)) {
-        return Ended::Failed(format!("could not subscribe: {error}"));
-    }
+    let subscription = match config.feed {
+        Feed::Spot => {
+            let (subscription, message) = subscribe_message();
+            if let Err(error) = socket.send(Message::text(message)) {
+                return Ended::Failed(format!("could not subscribe: {error}"));
+            }
+            subscription
+        }
+        Feed::Swap => String::new(),
+    };
     // BingX's heartbeat is its own `ping` message, about every 30 seconds: the silence that ends a
     // connection is longer than that, and no WebSocket ping is sent.
     let silence = config.timing.max_silence * 3;
@@ -195,6 +213,7 @@ fn session(
     let deadline = Instant::now() + silence;
     let mut extended = Instant::now();
     let mut live = false;
+    let mut heartbeats = 0_u32;
     loop {
         if stop.load(Ordering::Acquire) {
             let _ = socket.close(None);
@@ -205,7 +224,13 @@ fn session(
             return Ended::Reconnect;
         }
         if !live && Instant::now() >= deadline {
-            return Ended::Failed("the server did not answer the subscription".to_owned());
+            return Ended::Failed(
+                match config.feed {
+                    Feed::Spot => "the server did not answer the subscription",
+                    Feed::Swap => "the server said nothing",
+                }
+                .to_owned(),
+            );
         }
         if extended.elapsed() >= config.keepalive {
             if let Err(error) = config.api.extend_listen_key(&key) {
@@ -232,6 +257,19 @@ fn session(
             continue;
         };
         if text.trim().eq_ignore_ascii_case("ping") {
+            // The futures socket has no subscription to be answered: a heartbeat says it is up.
+            if config.feed == Feed::Swap {
+                if !live {
+                    live = true;
+                    sink.event(StreamEvent::Connected);
+                }
+                // One heartbeat can precede a refusal, so only the second shows the socket to
+                // hold and lets the next retry come quickly again.
+                heartbeats += 1;
+                if heartbeats == 2 {
+                    backoff.reset();
+                }
+            }
             if let Err(error) = socket.send(Message::text("Pong")) {
                 return Ended::Failed(format!("the connection failed: {error}"));
             }
@@ -240,11 +278,25 @@ fn session(
         let Ok(value) = serde_json::from_str::<Value>(&text) else {
             continue;
         };
-        match handle(&value, &subscription, sink) {
+        let handled = match config.feed {
+            Feed::Spot => handle(&value, &subscription, sink),
+            Feed::Swap => handle_swap(&value),
+        };
+        // A key the server does not know is said in the first message, so anything that is not a
+        // refusal shows the futures socket to be up.
+        if config.feed == Feed::Swap && !live && !matches!(handled, Handled::Failed(_)) {
+            live = true;
+            sink.event(StreamEvent::Connected);
+        }
+        match handled {
             Handled::Ping(answer) => {
                 if let Err(error) = socket.send(Message::text(answer.to_string())) {
                     return Ended::Failed(format!("the connection failed: {error}"));
                 }
+            }
+            Handled::Changed => {
+                backoff.reset();
+                sink.event(StreamEvent::Gap);
             }
             Handled::Subscribed if !live => {
                 live = true;
@@ -263,6 +315,8 @@ enum Handled {
     Ping(Value),
     /// The answer to our subscription: it was accepted.
     Subscribed,
+    /// The futures account changed.
+    Changed,
     Done,
     Failed(String),
 }
@@ -292,6 +346,39 @@ pub(super) fn report_order(data: &Value) -> OrderDto {
         orig_quote_order_qty: text("Q"),
         update_time: time,
         ..OrderDto::default()
+    }
+}
+
+/// The events of the futures socket after which the account is read again.
+const SWAP_CHANGES: [&str; 4] = [
+    "ACCOUNT_UPDATE",
+    "ORDER_TRADE_UPDATE",
+    "TRADE_UPDATE",
+    "ACCOUNT_CONFIG_UPDATE",
+];
+
+/// One message from the futures socket.
+fn handle_swap(message: &Value) -> Handled {
+    if let Some(id) = message.get("ping") {
+        return Handled::Ping(
+            json!({"pong": id, "time": message.get("time").cloned().unwrap_or(Value::Null)}),
+        );
+    }
+    let event = text_of(message, "e");
+    if event == "listenKeyExpired" || text_of(message, "dataType") == "public.listenKeyExpired" {
+        return Handled::Failed(refusal("the stream's key expired", message));
+    }
+    if message
+        .get("code")
+        .and_then(Value::as_i64)
+        .is_some_and(|code| code != 0)
+    {
+        return Handled::Failed(refusal("the server reported an error", message));
+    }
+    if SWAP_CHANGES.contains(&event) {
+        Handled::Changed
+    } else {
+        Handled::Done
     }
 }
 

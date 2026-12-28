@@ -57,5 +57,7 @@ pub static DESCRIPTOR: Descriptor = Descriptor {
     // (markets, time, prices, and how it refuses a request that is not signed correctly).
     experimental: true,
     us_only: false,
+    positions: false,
+    read_only: false,
     min_request_gap_ms: REQUEST_GAP_MS,
 };

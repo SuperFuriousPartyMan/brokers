@@ -51,6 +51,8 @@ pub static DESCRIPTOR: Descriptor = Descriptor {
     real_money: true,
     experimental: false,
     us_only: false,
+    positions: false,
+    read_only: false,
     // The limit is 6000 request weight a minute (100 a second) and the heaviest reads weigh 20-80.
     min_request_gap_ms: 200,
 };

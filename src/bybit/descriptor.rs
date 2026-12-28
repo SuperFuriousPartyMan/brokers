@@ -53,6 +53,8 @@ pub static DESCRIPTOR: Descriptor = Descriptor {
     // real key.
     experimental: true,
     us_only: false,
+    positions: false,
+    read_only: false,
     // Orders, amends and reads are limited per second and account: 10 a second for amends and
     // 20 a second for the rest of spot trading; all traffic from one address shares 600 requests
     // in 5 seconds. A gap of 120 ms (about 8 a second) keeps one sync, and a burst of cancels,

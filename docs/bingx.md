@@ -159,7 +159,8 @@ envelope.
   (BingX checks the time before it does anything).
 * `100410` and `109429` and HTTP `418`/`429` are rate limits. BingX blocks the endpoint for a fixed
   **300 seconds** when a limit is exceeded and says so as "(in Ns)": the wait is read from the
-  message, or 300 s. A rate-limited write is **never resent**.
+  message, or 300 s. A `100410` naming no time at all is a momentary throttle and waits only the
+  runtime's few seconds. A rate-limited write is **never resent**.
 * The adapter spaces requests 250 ms apart (4 a second). BingX's limits: 10 order creations a
   second, 5 cancels, 5 trade-list reads a second, 2 commission-rate reads a second, 1 market-list
   read a second per address.
@@ -271,3 +272,42 @@ cancellation. Neither exists yet, and nothing in this crate or its tests uses on
 * Sub-account keys and master-key behaviour were not looked at.
 * A refresh of the clock offset during a long session.
 * The `fromId` paging of trades and the account-wide trade list.
+
+## Perpetual futures (read only)
+
+Two venues in `bingx/perp/`: `bingx-perp` (`open-api.bingx.com`) and `bingx-perp-demo`
+(`open-api-vst.bingx.com`, VST demo money). They read margin, positions, open and finished orders
+and fills, and send nothing else: the runtime refuses every write at a `read_only` venue, and the
+adapter refuses them too.
+
+**BingX has one key for both.** The demo has no key of its own, so each venue's host is fixed in
+the code and a test holds the demo venue to the `vst` hosts.
+
+**Nothing here was run with a key.** The fields are from the swap pages of
+[`api-ai-skills`](https://github.com/BingX-API/api-ai-skills) (read 2026-12-27), compared with ccxt,
+BingX.Net and the public and unsigned answers of both hosts (2026-12-28). Where they differed the
+live answer won (the book ticker writes `bid_price`, `ask_price`). The fake in `bingx/perp/fake.rs`
+follows them; private answers are unconfirmed.
+
+| Read | Endpoint |
+| --- | --- |
+| Margin | `GET /openApi/swap/v3/user/balance` |
+| Positions | `GET /openApi/swap/v2/user/positions`, marks from the row's `markPrice`, else `quote/premiumIndex` |
+| Markets, prices | `quote/contracts`, `quote/bookTicker` |
+| Orders | `trade/openOrders`, `trade/order`, `trade/allOrders` (a week per request, 12 weeks; halved while 1000 rows come back) |
+| Fills | `trade/fillHistory`, per settlement currency: the last 7 days, oldest first, `startTs` exclusive, halved while 1000 rows come back |
+| Stream | listen key on `swap-market`; a message only says something changed, and the account is read again |
+
+To check with a key, in this order:
+
+* a read-only key can connect and see positions (if not, which permission it needs);
+* `apiPermissions` and `uid` answer on the demo host;
+* the list shapes (`data` itself, or under `orders` / `fill_history_orders`);
+* the signs of `positionAmt` in one-way mode, and `liquidationPrice` for a cross position;
+* the fields of a fill (`tradeId`, `qty` or `volume`, the form of `filledTime`);
+* stop and take-profit orders carry `stopPrice`;
+* the demo account settles in `VST` in the balance, positions and fills.
+  BingX's reference names only USDT and USDC for `fillHistory`; a refusal of `VST` there would fail
+  the demo's whole sync;
+* `fillHistory` rows carry `side` and `qty` (its fields are taken from BingX.Net): a row without them
+  is left out, so an empty Fills tab after a trade means the shape differs.

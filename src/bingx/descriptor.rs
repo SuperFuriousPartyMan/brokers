@@ -55,6 +55,8 @@ pub static DESCRIPTOR: Descriptor = Descriptor {
     // real key.
     experimental: true,
     us_only: false,
+    positions: false,
+    read_only: false,
     // BingX counts per account and endpoint: 10 orders a second, 5 cancels, trade lists and
     // balance reads a second, 2 fee-rate reads a second, and 1 market-list read a second per
     // address (the connection spaces that one further). Going over blocks that endpoint for a

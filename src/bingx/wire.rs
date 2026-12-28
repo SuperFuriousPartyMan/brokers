@@ -89,6 +89,8 @@ pub struct ApiRestrictions {
     #[serde(deserialize_with = "text")]
     pub enable_spot_and_margin_trading: String,
     #[serde(deserialize_with = "text")]
+    pub enable_futures: String,
+    #[serde(deserialize_with = "text")]
     pub enable_withdrawals: String,
     #[serde(deserialize_with = "text")]
     pub enable_internal_transfer: String,
@@ -103,6 +105,10 @@ impl ApiRestrictions {
 
     pub fn can_trade(&self) -> bool {
         Self::flag(&self.enable_spot_and_margin_trading)
+    }
+
+    pub fn can_trade_futures(&self) -> bool {
+        Self::flag(&self.enable_futures)
     }
 
     pub fn can_transfer(&self) -> bool {

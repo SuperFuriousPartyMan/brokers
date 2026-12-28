@@ -6,6 +6,7 @@ pub mod edit;
 pub mod events;
 pub mod orders;
 pub mod pending;
+pub mod position;
 pub mod preview;
 pub mod quotes;
 pub mod reducer;
