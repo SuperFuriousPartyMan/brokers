@@ -293,15 +293,12 @@ fn nothing_is_ever_sent_to_trade() {
         ErrorKind::Unsupported
     );
     assert!(connection.cancel(&[OrderId::new("12")]).is_err());
-    fake.with_account(|a| {
-        assert!(
-            a.requests_seen
-                .iter()
-                .all(|r| r.starts_with("GET ") || r == "POST /v2/session"),
-            "{:?}",
-            a.requests_seen
-        );
+    let only_reads = fake.with_account(|a| {
+        a.requests_seen
+            .iter()
+            .all(|r| r.starts_with("GET ") || r == "POST /v2/session")
     });
+    assert!(only_reads);
 }
 
 #[test]
