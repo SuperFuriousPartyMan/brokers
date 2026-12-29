@@ -19,6 +19,10 @@ descriptions.
 `Session` token, sent with every read in the `UserName` and `Session` headers. A session that ran
 out (HTTP 401, code 4011) is opened again once. A refused sign-in is not repeated.
 
+An application that also uses the login elsewhere (DegenView charts with it) passes its
+`SharedSessions` to `Env::with_sessions`: the token is then asked of it before every read, and a
+second sign-in that could end the first is not sent.
+
 FOREX.com has **no read-only credential**: the stored password could also trade. The interface says
 so.
 

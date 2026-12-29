@@ -271,6 +271,30 @@ fn a_session_that_ran_out_is_opened_again_once() {
 }
 
 #[test]
+fn connections_that_share_a_session_do_not_put_each_other_out() {
+    let fake = holding();
+    // The fake takes the latest session only, as a host that ends the older one does.
+    let env = fake
+        .env()
+        .with_sessions(Arc::new(api::OwnSession::default()));
+    let connect = || {
+        ForexCom
+            .connect(&fake::credentials(), &env)
+            .expect("connect")
+    };
+    let (one, other) = (connect(), connect());
+    one.positions().unwrap();
+    other.positions().unwrap();
+    one.positions().unwrap();
+    assert_eq!(fake.requests_to(api::SESSION), 1);
+    // The host forgets it: it is opened once more, for both.
+    fake.with_account(|a| a.expired = true);
+    one.positions().unwrap();
+    other.positions().unwrap();
+    assert_eq!(fake.requests_to(api::SESSION), 2);
+}
+
+#[test]
 fn a_refused_password_is_sent_once() {
     let fake = FakeForexCom::start();
     let wrong = fake::credentials().with(descriptor::PASSWORD, "not-the-password");

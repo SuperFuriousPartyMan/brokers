@@ -7,10 +7,14 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use serde_json::{Value, json};
 
+use super::descriptor::{APP_KEY, ID, PASSWORD};
 use super::wire;
+use crate::adapter::SharedSessions;
 use crate::auth::{RequestParts, RequestSigner};
 use crate::error::{BrokerError, ErrorKind, Result};
 use crate::http::HttpClient;
+use crate::model::types::BrokerId;
+use crate::secret::Credentials;
 
 pub const SESSION: &str = "/v2/session";
 pub const ACCOUNTS: &str = "/v2/UserAccount/ClientAndTradingAccount";
@@ -90,11 +94,34 @@ impl RequestSigner for SessionSigner {
     }
 }
 
+/// The session of a connection nothing shares one with.
+#[derive(Default)]
+pub(super) struct OwnSession(Mutex<Option<String>>);
+
+impl SharedSessions for OwnSession {
+    fn token(
+        &self,
+        _broker: BrokerId,
+        _credentials: &Credentials,
+        stale: Option<&str>,
+        open: &mut dyn FnMut() -> Result<String>,
+    ) -> Result<String> {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(token) = held.as_ref().filter(|token| Some(token.as_str()) != stale) {
+            return Ok(token.clone());
+        }
+        *held = None;
+        let token = open()?;
+        *held = Some(token.clone());
+        Ok(token)
+    }
+}
+
 pub struct Api {
     http: HttpClient,
     signer: Arc<SessionSigner>,
-    password: String,
-    app_key: String,
+    credentials: Credentials,
+    sessions: Arc<dyn SharedSessions>,
     /// Held across a sign-in, so reads that find the session gone together send one. Holds the
     /// refusal of a sign-in the host turned down.
     signing_in: Mutex<Option<BrokerError>>,
@@ -104,20 +131,20 @@ impl Api {
     pub fn new(
         http: HttpClient,
         signer: Arc<SessionSigner>,
-        password: &str,
-        app_key: &str,
+        credentials: &Credentials,
+        sessions: Option<&Arc<dyn SharedSessions>>,
     ) -> Self {
         Self {
             http,
             signer,
-            password: password.to_owned(),
-            app_key: app_key.trim().to_owned(),
+            credentials: credentials.clone(),
+            sessions: sessions.map_or_else(|| Arc::new(OwnSession::default()) as _, Arc::clone),
             signing_in: Mutex::new(None),
         }
     }
 
-    /// Opens a session, unless one other than `stale` is already held.
-    pub fn sign_in(&self, stale: Option<&str>) -> Result<()> {
+    /// The session's token, signed in for if none other than `stale` is held.
+    pub fn sign_in(&self, stale: Option<&str>) -> Result<String> {
         let mut refused = self
             .signing_in
             .lock()
@@ -125,17 +152,18 @@ impl Api {
         if let Some(error) = refused.as_ref() {
             return Err(error.clone());
         }
-        match self.signer.token() {
-            Some(held) if Some(held.as_str()) != stale => return Ok(()),
-            _ => self.signer.set(None),
-        }
-        match self.ask_for_session() {
-            Ok(token) => {
+        let answer = self
+            .sessions
+            .token(ID, &self.credentials, stale, &mut || self.ask_for_session());
+        match answer {
+            Ok(token) if header_safe(&token) => {
                 self.http.scrubber().learn(&token);
-                self.signer.set(Some(token));
-                Ok(())
+                self.signer.set(Some(token.clone()));
+                Ok(token)
             }
+            Ok(_) => Err(no_session()),
             Err(error) => {
+                self.signer.set(None);
                 if matches!(error.kind, ErrorKind::Auth | ErrorKind::Permission) {
                     *refused = Some(error.clone());
                 }
@@ -147,31 +175,25 @@ impl Api {
     fn ask_for_session(&self) -> Result<String> {
         let body = json!({
             "UserName": self.signer.username,
-            "Password": self.password,
-            "AppKey": self.app_key,
+            "Password": self.credentials.get(PASSWORD).unwrap_or_default(),
+            "AppKey": self.credentials.get(APP_KEY).unwrap_or_default().trim(),
             "AppVersion": "1",
             "AppComments": "",
         });
         let answer = self.checked(self.http.post_read(SESSION, &body))?;
         match wire::text(&answer, &["Session"]) {
             Some(token) if header_safe(token) => Ok(token.to_owned()),
-            _ => Err(BrokerError::new(
-                ErrorKind::Auth,
-                "FOREX.com did not open a session. A two-factor sign-in or a password that must be \
-                 changed cannot be completed here.",
-            )),
+            _ => Err(no_session()),
         }
     }
 
-    /// A read, signed in first if need be, and once more if the session ran out.
+    /// A read, signed in first if need be, and once more if the session ran out. The token is
+    /// asked for every time: whoever shares it may have replaced it.
     pub fn read(&self, path: &str, query: &[(&str, &str)]) -> Result<Value> {
-        if self.signer.token().is_none() {
-            self.sign_in(None)?;
-        }
-        let used = self.signer.token();
+        let used = self.sign_in(None)?;
         match self.checked(self.http.get(path, query)) {
             Err(error) if session_ran_out(&error) => {
-                self.sign_in(used.as_deref())?;
+                self.sign_in(Some(&used))?;
                 self.checked(self.http.get(path, query))
             }
             answer => answer,
@@ -212,6 +234,15 @@ fn code_of(error: &BrokerError) -> Option<i64> {
 
 fn body_of(detail: &str) -> Option<Value> {
     serde_json::from_str(&detail[detail.find('{')?..]).ok()
+}
+
+/// A sign-in that answered without a session.
+fn no_session() -> BrokerError {
+    BrokerError::new(
+        ErrorKind::Auth,
+        "FOREX.com did not open a session. A two-factor sign-in or a password that must be \
+         changed cannot be completed here.",
+    )
 }
 
 fn session_ran_out(error: &BrokerError) -> bool {

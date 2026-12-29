@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 use serde_json::Value;
 
 use super::api::{self, Api, SessionSigner};
-use super::descriptor::{APP_KEY, DESCRIPTOR, ID, PASSWORD, USERNAME};
+use super::descriptor::{DESCRIPTOR, ID, USERNAME};
 use super::mapping::{
     Attached, Durations, attached_from, duration_is_numbered, durations_from, fill_from,
     finished_from, margin_from, position_from, working_from,
@@ -310,7 +310,7 @@ impl ForexComConnection {
             env.request_gap(DESCRIPTOR.min_request_gap_ms),
             Arc::clone(env.network()),
         );
-        let api = Api::new(http, signer, value(PASSWORD), value(APP_KEY));
+        let api = Api::new(http, signer, credentials, env.sessions());
         api.sign_in(None)?;
         let accounts = accounts_from(&api.read(api::ACCOUNTS, &[])?)?;
         let session = Session {

@@ -31,7 +31,7 @@ for a permission that would allow it.
 | `Broker`, `Descriptor` | One exchange: its id, credential fields, rules; `resolve_market`, `connect`. |
 | `Connection` | One blocking session: `balances`, `products`, `quote`, `preview`, `place`, `cancel`, `amend`, `order`, `open_orders`, `order_history`, `fills`, `find_by_client_id`, `open_stream`. |
 | `Credentials`, `SecretStore` | A broker's secrets (redacted `Debug`) and where the app keeps them. |
-| `Env` | Clock, stream timing, the `Network` to connect through, and loopback-only URL overrides (debug and test builds). |
+| `Env` | Clock, stream timing, the `Network` to connect through, the `SharedSessions` an application holds for logins it uses elsewhere too, and loopback-only URL overrides (debug and test builds). |
 | `Network`, `Route`, `Proxy`, `Direct` | How connections are made: the application answers `route(url)` (direct, or a proxy), `dial(host, port, timeout)` and, if it looks host names up itself, `resolve(host, port, timeout)`; the default `Direct` connects straight to the host. |
 | `OrderDraft`, `validate` | What to place, and the check against `ProductSpec` rules. |
 | `LiveOrder`, `LiveFill`, `Balance`, `ProductSpec`, `Quote` | The model. All amounts are `Decimal`. |
