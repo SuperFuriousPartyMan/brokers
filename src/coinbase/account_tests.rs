@@ -11,7 +11,7 @@ use std::str::FromStr;
 
 use super::fake::{CoinbaseExchange, FakeCoinbase, credentials, generate_key_pem};
 use super::{Coinbase, CoinbaseSandbox};
-use crate::adapter::{Broker, Clock, Env};
+use crate::adapter::{Broker, Clock, Env, SystemClock};
 use crate::error::ErrorKind;
 use crate::model::orders::{OrderChange, OrderFingerprint};
 use crate::model::pending::{MemoryJournal, PendingJournal, PendingSubmission};
@@ -205,7 +205,16 @@ fn a_record_with_no_account_fails_closed() {
 fn an_account_still_reconciles_its_own_records() {
     let journal = Arc::new(MemoryJournal::new());
     let a = exchange("pf-a");
-    let entry = record(&journal, &a, "pf-a", "mine");
+    let entry = PendingSubmission {
+        broker: BROKER,
+        account: account_of(&a),
+        client_id: ClientOrderId::new("mine"),
+        draft: a.draft(),
+        // Sent just now: a lookup that finds nothing is not believed yet, so only finding the
+        // order closes the record.
+        created_ms: SystemClock.now_ms(),
+    };
+    journal.record(&entry).unwrap();
     // The exchange did take it.
     a.rest.with_state(|state| {
         state.orders.push(super::fake::FakeOrder {
