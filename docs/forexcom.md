@@ -5,10 +5,13 @@ margin account: margin, open positions, working stop and limit orders, finished 
 history. It places, changes and cancels nothing.
 
 **Nothing here has been run against the service.** API access needs a live account and an AppKey
-StoneX gives out on request. Shapes come from public descriptions, chiefly the unofficial MIT
-client [stonepy](https://github.com/aaronmgn/stonepy), which takes them from StoneX's own API
-metadata; StoneX's documentation site could not be read. The fake exchange in
-`src/forexcom/fake.rs` is constructed from the same descriptions.
+StoneX gives out on request. Shapes come from the service description and data types in City
+Index's archived .NET client
+([CIAPI.CS](https://github.com/cityindex-attic/CIAPI.CS), `src/CodeGenerator/src/meta/`), which is
+old but official, and for version 2 from the unofficial MIT client
+[stonepy](https://github.com/aaronmgn/stonepy). Paths and field names were compared with other
+public clients. The fake exchange in `src/forexcom/fake.rs` is constructed from the same
+descriptions.
 
 ## Sign-in
 
@@ -32,6 +35,7 @@ second factor is documented.
 | Working orders | `GET /TradingAPI/order/activestoplimitorders?TradingAccountId=` |
 | Finished orders | `GET /TradingAPI/order/stoplimitorderhistory?TradingAccountId=&maxResults=200` |
 | Trades | `GET /TradingAPI/order/tradehistory?TradingAccountId=&maxResults=200` |
+| Duration names | `GET /TradingAPI/message/lookup?LookupEntityName=OrderApplicability&CultureId=69` |
 
 Each trading account that is not closed is read. Markets are named by their CIAPI name with
 everything but letters and digits written `_` (`EUR/USD` is `EUR_USD`), as the application names
@@ -46,6 +50,10 @@ Lightstreamer, which is not implemented.
   `TradableFunds`/`TradeableFunds` and `CurrencyIsoCode`/`CurrencyISO` are each accepted, as the
   descriptions disagree.
 * The open price of a position: `Price`, else `TriggerPrice`.
+* The trade history's path: the old service description writes `/order/order/tradehistory`,
+  current public clients `/order/tradehistory`, which is used.
+* The names the duration lookup answers with: `GTC`, `GFD`, `GTD`/`GTT` or the words they stand
+  for are understood; any other leaves the duration out.
 * Date formats. `/Date(ms)/`, ISO 8601, Unix seconds or milliseconds and `{Seconds, Nanos}` are
   all read.
 * The numbers of an order's `Type` are not documented, so a working order is shown with its price

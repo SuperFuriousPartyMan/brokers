@@ -13,7 +13,7 @@ use crate::model::position::PositionSide;
 use crate::model::reducer::Notice;
 use crate::model::types::{
     AccountKind, ClientOrderId, OrderDraft, OrderId, OrderKind, OrderSize, OrderStatus, OrderType,
-    Side,
+    Side, TimeInForce,
 };
 use crate::runtime::{BrokerRuntime, BrokerSnapshot, NoticeSink, RuntimeConfig, Status, Waker};
 
@@ -127,6 +127,51 @@ fn a_position_is_listed_in_the_venues_own_figures() {
     assert_eq!(margin[0].available_margin, Some(d("9870.75")));
     assert_eq!(margin[0].used_margin, Some(d("250")));
     assert_eq!(margin[0].unrealized_pnl, Some(d("120.25")));
+}
+
+#[test]
+fn a_numbered_duration_is_named_by_the_lookup_which_is_asked_once() {
+    let fake = holding();
+    fake.with_account(|a| {
+        a.orders[1]["Applicability"] = json!(3);
+        a.orders[1]["ExpiryDateTimeUTC"] = json!("/Date(1700000600000)/");
+    });
+    let connection = connect(&fake);
+    for _ in 0..2 {
+        let orders = connection.open_orders().unwrap();
+        let by_id = |id: &str| orders.iter().find(|o| o.id == OrderId::new(id)).unwrap();
+        assert_eq!(by_id("12").tif, Some(TimeInForce::GoodTilCancelled));
+        assert_eq!(
+            by_id("21").tif,
+            Some(TimeInForce::GoodTilDate(1_700_000_600_000))
+        );
+    }
+    assert_eq!(fake.requests_to(api::LOOKUP), 1);
+}
+
+#[test]
+fn orders_are_listed_when_the_duration_lookup_is_refused() {
+    let fake = holding();
+    fake.with_account(|a| a.no_lookup = true);
+    let orders = connect(&fake).open_orders().unwrap();
+    assert_eq!(orders.len(), 3);
+    assert!(orders.iter().all(|o| o.tif.is_none()));
+}
+
+#[test]
+fn a_closed_trade_is_a_fill_of_the_size_that_traded() {
+    let fake = FakeForexCom::start();
+    fake.with_account(|a| {
+        let mut closed = fake::trade(41, "EUR/USD", "buy", 1.08, 1_700_000_000_000);
+        closed["Quantity"] = json!(0);
+        let mut partly = fake::trade(42, "EUR/USD", "sell", 1.09, 1_700_000_001_000);
+        partly["Quantity"] = json!(400);
+        partly["OpeningOrderIds"] = json!([41]);
+        a.trades = vec![closed, partly];
+    });
+    let page = connect(&fake).fills(&FillFilter::default(), None).unwrap();
+    let sizes: Vec<_> = page.items.iter().map(|f| f.size).collect();
+    assert_eq!(sizes, [d("1000"), d("1000")]);
 }
 
 #[test]

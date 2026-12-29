@@ -1,5 +1,7 @@
 //! Between CIAPI's answers and this crate's vocabulary.
 
+use std::collections::HashMap;
+
 use rust_decimal::Decimal;
 use serde_json::Value;
 
@@ -129,17 +131,70 @@ fn status(code: Option<i64>, otherwise: OrderStatus) -> OrderStatus {
     }
 }
 
-fn tif(row: &Value) -> Option<TimeInForce> {
-    let word = wire::text(row, &["Applicability"])?;
-    if word.eq_ignore_ascii_case("GTC") {
-        Some(TimeInForce::GoodTilCancelled)
-    } else if word.eq_ignore_ascii_case("GFD") {
-        Some(TimeInForce::Day)
-    } else if word.eq_ignore_ascii_case("GTD") {
-        wire::time_ms(row, &["ExpiryDateTimeUTC"]).map(TimeInForce::GoodTilDate)
-    } else {
-        None
+/// What the numbers of an order's duration stand for, as CIAPI's `OrderApplicability` lookup
+/// names them: the numbers themselves are not published.
+pub type Durations = HashMap<i64, Duration>;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Duration {
+    GoodTilCancelled,
+    Day,
+    GoodTilDate,
+}
+
+impl Duration {
+    /// The duration a name stands for: `GTC`, `GFD`, `GTD`/`GTT` or the words they shorten.
+    fn named(name: &str) -> Option<Self> {
+        let name = name.to_ascii_lowercase();
+        let has = |part: &str| name.contains(part);
+        if has("gtc") || has("cancel") {
+            Some(Self::GoodTilCancelled)
+        } else if has("gtd") || has("gtt") || has("date") || has("time") {
+            Some(Self::GoodTilDate)
+        } else if has("gfd") || has("day") {
+            Some(Self::Day)
+        } else {
+            None
+        }
     }
+}
+
+/// The lookup's answer: `{"ApiLookupDTOList": [{"Id", "Description", …}]}`.
+pub fn durations_from(answer: &Value) -> Durations {
+    wire::field(answer, &["ApiLookupDTOList"])
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let id = wire::integer(row, &["Id"])?;
+            let duration = ["Description", "TranslationText"]
+                .iter()
+                .find_map(|name| Duration::named(wire::text(row, &[name])?))?;
+            Some((id, duration))
+        })
+        .collect()
+}
+
+/// An order's duration, written as a word or as a number of the lookup.
+fn tif(row: &Value, durations: &Durations) -> Option<TimeInForce> {
+    let names = ["Applicability", "OrderApplicabilityId"];
+    let duration = match wire::text(row, &names) {
+        Some(word) => Duration::named(word),
+        None => durations.get(&wire::integer(row, &names)?).copied(),
+    }?;
+    match duration {
+        Duration::GoodTilCancelled => Some(TimeInForce::GoodTilCancelled),
+        Duration::Day => Some(TimeInForce::Day),
+        Duration::GoodTilDate => {
+            wire::time_ms(row, &["ExpiryDateTimeUTC"]).map(TimeInForce::GoodTilDate)
+        }
+    }
+}
+
+/// Whether a row's duration is a number, which only the lookup can read.
+pub fn duration_is_numbered(row: &Value) -> bool {
+    let names = ["Applicability", "OrderApplicabilityId"];
+    wire::text(row, &names).is_none() && wire::integer(row, &names).is_some()
 }
 
 fn blank(id: OrderId, product: ProductId, side: Side) -> LiveOrder {
@@ -169,13 +224,13 @@ fn blank(id: OrderId, product: ProductId, side: Side) -> LiveOrder {
 
 /// A working order of the stop and limit list. The list's `Type` numbers are not documented, so
 /// the order is [`OrderType::Other`] with its price, until a position says which it is.
-pub fn working_from(row: &Value) -> Option<LiveOrder> {
+pub fn working_from(row: &Value, durations: &Durations) -> Option<LiveOrder> {
     let mut order = blank(order_id(row)?, product_of(row)?, side_of(row)?);
     let code = wire::integer(row, &["Status", "StatusId"]);
     // A working order in state 3 ("open") has not filled: it is in the list of orders that wait.
     order.status = status(code, OrderStatus::Open);
     order.stop_triggered = code == Some(TRIGGERED);
-    order.tif = tif(row);
+    order.tif = tif(row, durations);
     order.size = positive(row, &QUANTITY).map(OrderSize::Base);
     order.stop_price = positive(row, &["TriggerPrice"]);
     order.created_ms = wire::time_ms(row, &["CreatedDateTimeUTC"]);
@@ -188,6 +243,7 @@ pub fn attached_from(
     position: &Value,
     kind: Attached,
     name: &str,
+    durations: &Durations,
 ) -> Result<Option<LiveOrder>, ()> {
     let Some(row) = wire::field(position, &[name]).filter(|row| row.is_object()) else {
         return Ok(None);
@@ -221,7 +277,7 @@ pub fn attached_from(
             order.limit_price = Some(price);
         }
     }
-    order.tif = tif(row);
+    order.tif = tif(row, durations);
     order.size = positive(row, &QUANTITY)
         .or_else(|| positive(position, &QUANTITY))
         .map(OrderSize::Base);
@@ -229,7 +285,7 @@ pub fn attached_from(
 }
 
 /// A finished stop or limit order.
-pub fn finished_from(row: &Value) -> Option<LiveOrder> {
+pub fn finished_from(row: &Value, durations: &Durations) -> Option<LiveOrder> {
     let mut order = blank(order_id(row)?, product_of(row)?, side_of(row)?);
     let code = wire::integer(row, &["StatusId", "Status"]);
     // In the history, state 3 is an order that filled and left an open position.
@@ -239,6 +295,7 @@ pub fn finished_from(row: &Value) -> Option<LiveOrder> {
     };
     let size = positive(row, &["OriginalQuantity", "Quantity"]);
     order.size = size.map(OrderSize::Base);
+    order.tif = tif(row, durations);
     order.stop_price = positive(row, &["TriggerPrice"]);
     if order.status == OrderStatus::Filled {
         order.average_price = positive(row, &["Price"]);
@@ -259,7 +316,8 @@ pub fn fill_from(row: &Value) -> Option<LiveFill> {
         product: product_of(row)?,
         side: side_of(row)?,
         price: positive(row, &["Price"])?,
-        size: positive(row, &["Quantity", "Qauantity", "OriginalQuantity"])?,
+        // What traded. `Quantity` is what is left of the trade, nothing once it is closed.
+        size: positive(row, &["OriginalQuantity", "Quantity", "Qauantity"])?,
         fee: Decimal::ZERO,
         liquidity: None,
         time_ms: wire::time_ms(row, &["ExecutedDateTimeUtc", "LastChangedDateTimeUtc"])?,

@@ -19,6 +19,7 @@ pub const POSITIONS: &str = "/TradingAPI/order/openpositions";
 pub const ORDERS: &str = "/TradingAPI/order/activestoplimitorders";
 pub const ORDER_HISTORY: &str = "/TradingAPI/order/stoplimitorderhistory";
 pub const TRADE_HISTORY: &str = "/TradingAPI/order/tradehistory";
+pub const LOOKUP: &str = "/TradingAPI/message/lookup";
 
 /// CIAPI's own error codes, sent in the body of a failed answer.
 const BAD_CREDENTIALS: i64 = 4010;

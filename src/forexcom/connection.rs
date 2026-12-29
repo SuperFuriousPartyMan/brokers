@@ -1,13 +1,14 @@
 //! One signed-in session that reads a margin account.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use serde_json::Value;
 
 use super::api::{self, Api, SessionSigner};
 use super::descriptor::{APP_KEY, DESCRIPTOR, ID, PASSWORD, USERNAME};
 use super::mapping::{
-    Attached, attached_from, fill_from, finished_from, margin_from, position_from, working_from,
+    Attached, Durations, attached_from, duration_is_numbered, durations_from, fill_from,
+    finished_from, margin_from, position_from, working_from,
 };
 use super::{stream, wire};
 use crate::adapter::{Connection, Env, Session, StreamHandle, StreamTiming};
@@ -31,6 +32,8 @@ const HOST: &str = "https://ciapi.cityindex.com";
 /// The most rows asked of a history list, and the most CIAPI gives.
 const HISTORY_ROWS: &str = "200";
 const DEFAULT_FILLS: u32 = 100;
+/// The culture lookup names are asked in: British English.
+const CULTURE: &str = "69";
 
 const NOT_OFFERED: &str = "FOREX.com orders are not placed from here. This connection only reads.";
 const NO_MARKETS: &str = "Market rules and prices are not read while this connection only reads.";
@@ -72,9 +75,39 @@ struct ClientAccount {
 pub(super) struct Reader {
     api: Api,
     accounts: Vec<ClientAccount>,
+    /// Asked for when an order first carries its duration as a number.
+    durations: OnceLock<Durations>,
 }
 
 impl Reader {
+    /// What the duration numbers of `rows` mean. A lookup that fails leaves the durations out,
+    /// never the orders, and is asked for again.
+    fn durations(&self, rows: &[(&ClientAccount, Value)]) -> Durations {
+        if let Some(known) = self.durations.get() {
+            return known.clone();
+        }
+        let numbered = rows.iter().any(|(_, row)| {
+            duration_is_numbered(row)
+                || Attached::ALL
+                    .iter()
+                    .any(|(_, name)| wire::field(row, &[name]).is_some_and(duration_is_numbered))
+        });
+        if !numbered {
+            return Durations::new();
+        }
+        let query = [
+            ("LookupEntityName", "OrderApplicability"),
+            ("CultureId", CULTURE),
+        ];
+        match self.api.read(api::LOOKUP, &query) {
+            Ok(answer) => self
+                .durations
+                .get_or_init(|| durations_from(&answer))
+                .clone(),
+            Err(_) => Durations::new(),
+        }
+    }
+
     /// The `list` of `path` for every trading account, each row with its client account.
     fn each(
         &self,
@@ -127,14 +160,18 @@ impl Reader {
     /// resting stop would look cancelled.
     pub(super) fn open_orders(&self) -> Result<Vec<LiveOrder>> {
         let mut orders = Vec::new();
-        for (_, row) in self.each(api::ORDERS, "ActiveStopLimitOrders", "orders", &[])? {
-            let order = working_from(&row).ok_or_else(|| unreadable("an order"))?;
+        let listed = self.each(api::ORDERS, "ActiveStopLimitOrders", "orders", &[])?;
+        let durations = self.durations(&listed);
+        for (_, row) in listed {
+            let order = working_from(&row, &durations).ok_or_else(|| unreadable("an order"))?;
             orders.push(order);
         }
-        for (_, row) in self.position_rows()? {
+        let positions = self.position_rows()?;
+        let durations = self.durations(&positions);
+        for (_, row) in positions {
             for (kind, name) in Attached::ALL {
-                let attached =
-                    attached_from(&row, kind, name).map_err(|()| unreadable("an order"))?;
+                let attached = attached_from(&row, kind, name, &durations)
+                    .map_err(|()| unreadable("an order"))?;
                 let Some(attached) = attached else {
                     continue;
                 };
@@ -161,9 +198,10 @@ impl Reader {
             "past orders",
             &[("maxResults", HISTORY_ROWS)],
         )?;
+        let durations = self.durations(&listed);
         let mut orders: Vec<LiveOrder> = listed
             .iter()
-            .filter_map(|(_, row)| finished_from(row))
+            .filter_map(|(_, row)| finished_from(row, &durations))
             .collect();
         if orders.is_empty() && !listed.is_empty() {
             return Err(unreadable("past orders"));
@@ -293,7 +331,11 @@ impl ForexComConnection {
                 .collect(),
         };
         Ok(Self {
-            reader: Arc::new(Reader { api, accounts }),
+            reader: Arc::new(Reader {
+                api,
+                accounts,
+                durations: OnceLock::new(),
+            }),
             session,
             timing: env.stream_timing,
         })

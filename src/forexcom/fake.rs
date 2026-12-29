@@ -1,6 +1,7 @@
-//! A stand-in for CIAPI's reads, for tests. Its shapes are **constructed from public
-//! descriptions of CIAPI, not captured from the service**. A test sets what the account holds and
-//! what fails; the session headers are checked on every read.
+//! A stand-in for CIAPI's reads, for tests. Its shapes are **constructed from StoneX's published
+//! service description and public clients, not captured from the service**. Version 2 answers
+//! (the session and the accounts) are `camelCase`, version 1 answers `PascalCase`. A test sets
+//! what the account holds and what fails; the session headers are checked on every read.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -40,6 +41,8 @@ pub struct Account {
     pub throttled: bool,
     /// Answer the trade history that there is no data.
     pub no_trades: bool,
+    /// Turn the duration lookup away.
+    pub no_lookup: bool,
     /// Every request, as `METHOD path`.
     pub requests_seen: Vec<String>,
 }
@@ -54,23 +57,31 @@ pub fn position(id: i64, market: &str, direction: &str, quantity: f64, price: f6
         "OrderId": id, "MarketId": 401_484_347, "MarketName": market, "Direction": direction,
         "Quantity": quantity, "Price": price, "TradingAccountId": TRADING_ACCOUNT,
         "Currency": "USD", "Status": 3, "StopOrder": null, "LimitOrder": null,
+        "AutoRollover": false, "LastChangedDateTimeUTC": "/Date(1700000000000)/",
     })
 }
 
 /// A working order as the stop and limit list writes it.
 pub fn order(id: i64, market: &str, direction: &str, quantity: f64, trigger: f64) -> Value {
     json!({
-        "OrderId": id, "ParentOrderId": 0, "MarketName": market, "Direction": direction,
-        "Quantity": quantity, "TriggerPrice": trigger, "Type": 2, "Applicability": "GTC",
-        "Status": 2, "CreatedDateTimeUTC": "/Date(1700000000000)/",
+        "OrderId": id, "ParentOrderId": null, "MarketId": 401_484_347, "MarketName": market,
+        "Direction": direction, "Quantity": quantity, "TriggerPrice": trigger,
+        "TradingAccountId": TRADING_ACCOUNT, "Type": 2, "Applicability": 2,
+        "ExpiryDateTimeUTC": null, "Currency": "USD", "Status": 2, "StopOrder": null,
+        "LimitOrder": null, "OcoOrder": null,
+        "CreatedDateTimeUTC": "/Date(1700000000000)/",
+        "LastChangedDateTimeUTC": "/Date(1700000000000)/",
     })
 }
 
 /// A trade as the history writes it.
 pub fn trade(id: i64, market: &str, direction: &str, price: f64, time_ms: i64) -> Value {
     json!({
-        "OrderId": id, "MarketName": market, "Direction": direction, "Quantity": 1000,
-        "OriginalQuantity": 1000, "Price": price,
+        "OrderId": id, "OpeningOrderIds": [], "MarketId": 401_484_347, "MarketName": market,
+        "Direction": direction, "OriginalQuantity": 1000, "Quantity": 1000, "Price": price,
+        "TradingAccountId": TRADING_ACCOUNT, "Currency": "USD", "RealisedPnl": null,
+        "RealisedPnlCurrency": "USD",
+        "LastChangedDateTimeUtc": format!("/Date({time_ms})/"),
         "ExecutedDateTimeUtc": format!("/Date({time_ms})/"),
     })
 }
@@ -112,7 +123,11 @@ impl FakeForexCom {
                 }
                 account.sessions += 1;
                 account.expired = false;
-                return success(&json!({"Session": token(account.sessions)}));
+                return success(&json!({
+                    "session": token(account.sessions), "passwordChangeRequired": false,
+                    "allowedAccountOperator": true, "statusCode": 1, "is2FAEnabled": false,
+                    "twoFAToken": null, "additional2FAMethods": null
+                }));
             }
             // Nothing here changes anything: every other endpoint of this fake is a read.
             if request.method != "GET" {
@@ -161,23 +176,32 @@ fn route(account: &Account, path: &str, query: &str) -> Reply {
     };
     match path {
         api::ACCOUNTS => success(&json!({
-            "ClientAccounts": [
-                {"ClientAccountId": CLIENT_ACCOUNT, "ClientAccountCurrency": "USD"}
+            "clientAccounts": [
+                {"clientAccountId": CLIENT_ACCOUNT, "clientAccountCurrency": "USD"}
             ],
-            "TradingAccounts": [
+            "tradingAccounts": [
                 {
-                    "ClientAccountId": CLIENT_ACCOUNT, "TradingAccountId": TRADING_ACCOUNT,
-                    "TradingAccountType": "CFD", "TradingAccountStatus": "Open"
+                    "clientAccountId": CLIENT_ACCOUNT, "tradingAccountId": TRADING_ACCOUNT,
+                    "tradingAccountType": "CFD", "tradingAccountStatus": "Open"
                 },
                 {
-                    "ClientAccountId": CLIENT_ACCOUNT, "TradingAccountId": 1,
-                    "TradingAccountType": "CFD", "TradingAccountStatus": "Closed"
+                    "clientAccountId": CLIENT_ACCOUNT, "tradingAccountId": 1,
+                    "tradingAccountType": "CFD", "tradingAccountStatus": "Closed"
                 }
             ]
         })),
         api::MARGIN => success(&json!({
             "Cash": 10_000.5, "Margin": 250, "NetEquity": 10_120.75,
             "OpenTradeEquity": 120.25, "TradableFunds": 9_870.75, "CurrencyIsoCode": "USD"
+        })),
+        api::LOOKUP if account.no_lookup => failure(400, 4002, "InvalidParameterValue"),
+        api::LOOKUP => success(&json!({
+            "CultureId": 69, "LookupEntityName": "OrderApplicability",
+            "ApiLookupDTOList": [
+                {"Id": 1, "Description": "GFD"},
+                {"Id": 2, "Description": "GTC"},
+                {"Id": 3, "Description": "GTD"}
+            ]
         })),
         api::POSITIONS => list("OpenPositions", &account.positions),
         api::ORDERS => list("ActiveStopLimitOrders", &account.orders),

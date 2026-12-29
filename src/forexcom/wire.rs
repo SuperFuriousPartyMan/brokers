@@ -27,9 +27,19 @@ pub fn text<'a>(object: &'a Value, names: &[&str]) -> Option<&'a str> {
     field(object, names)?.as_str().filter(|s| !s.is_empty())
 }
 
+/// A JSON number that is whole, also when written with a fraction (`401484347.0`).
+fn whole(number: &serde_json::Number) -> Option<i64> {
+    number.as_i64().or_else(|| {
+        number
+            .to_string()
+            .strip_suffix(".0")
+            .and_then(|digits| digits.parse().ok())
+    })
+}
+
 pub fn integer(object: &Value, names: &[&str]) -> Option<i64> {
     match field(object, names)? {
-        Value::Number(number) => number.as_i64(),
+        Value::Number(number) => whole(number),
         Value::String(text) => text.trim().parse().ok(),
         _ => None,
     }
@@ -52,7 +62,7 @@ pub fn decimal(object: &Value, names: &[&str]) -> Option<Decimal> {
 pub fn time_ms(object: &Value, names: &[&str]) -> Option<i64> {
     let from_number = |n: i64| (n > 0).then(|| if n < MILLIS_FROM { n * 1000 } else { n });
     match field(object, names)? {
-        Value::Number(number) => from_number(number.as_i64()?),
+        Value::Number(number) => from_number(whole(number)?),
         Value::String(text) => {
             if let Some(rest) = text.trim_start_matches('\\').strip_prefix("/Date(") {
                 let end = rest
@@ -76,6 +86,15 @@ pub fn time_ms(object: &Value, names: &[&str]) -> Option<i64> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_whole_number_is_read_however_it_is_written() {
+        let row: Value =
+            serde_json::from_str(r#"{"a": 401484347, "b": 401484347.0, "c": 1.5}"#).unwrap();
+        assert_eq!(integer(&row, &["a"]), Some(401_484_347));
+        assert_eq!(integer(&row, &["b"]), Some(401_484_347));
+        assert_eq!(integer(&row, &["c"]), None);
+    }
 
     #[test]
     fn a_date_is_read_in_every_form_it_may_take() {
