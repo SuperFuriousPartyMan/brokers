@@ -795,6 +795,12 @@ fn error_fields(body: &str) -> (Option<String>, Option<String>) {
     if let Some(code) = number("errorCode").or_else(|| text("errorCode")) {
         return (text("error").or_else(|| text("message")), Some(code));
     }
+    // The words and the code nested in an `error` object, with each problem of a refused request
+    // listed under `errors` (`{"error": {"code", "message", "errors": [{"code", "message"}]}}`):
+    // the listed ones say what is wrong, the outer one often only that something is.
+    if let Some(inner @ Value::Object(_)) = map.get("error") {
+        return nested_error_fields(inner);
+    }
     // A code may be text (`UNAUTHENTICATED`) or a number (`-2010`).
     let code = text("code")
         .or_else(|| text("error"))
@@ -805,6 +811,35 @@ fn error_fields(body: &str) -> (Option<String>, Option<String>) {
             .or_else(|| text("error_description")),
         code,
     )
+}
+
+/// [`error_fields`] of a body that keeps both in an `error` object.
+fn nested_error_fields(error: &Value) -> (Option<String>, Option<String>) {
+    let field = |value: &Value, key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let listed = error
+        .get("errors")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let words: Vec<String> = listed
+        .iter()
+        .filter_map(|each| field(each, "message"))
+        .collect();
+    let code = listed
+        .first()
+        .and_then(|each| field(each, "code"))
+        .or_else(|| field(error, "code"));
+    let message = if words.is_empty() {
+        field(error, "message")
+    } else {
+        Some(words.join(" "))
+    };
+    (message, code)
 }
 
 /// `text` with the value of every `signature=` parameter taken out.
@@ -1519,6 +1554,19 @@ mod route_tests {
             without_signature("GET /x?a=1&signature=0123abcdEF9 bad uri, signature=ff"),
             "GET /x?a=1&signature=… bad uri, signature=…"
         );
+    }
+
+    #[test]
+    fn a_nested_error_object_is_read_and_its_listed_problems_win() {
+        let (message, code) = error_fields(
+            r#"{"error":{"code":"preflight_check_failure","message":"Preflight checks failed","errors":[{"code":"a","message":"First."},{"code":"b","message":"Second."}]}}"#,
+        );
+        assert_eq!(message.as_deref(), Some("First. Second."));
+        assert_eq!(code.as_deref(), Some("a"));
+        let (message, code) =
+            error_fields(r#"{"error":{"code":"not_found","message":"No such order"}}"#);
+        assert_eq!(message.as_deref(), Some("No such order"));
+        assert_eq!(code.as_deref(), Some("not_found"));
     }
 
     #[test]
