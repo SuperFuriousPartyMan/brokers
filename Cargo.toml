@@ -90,6 +90,10 @@ name = "bitget_mock"
 required-features = ["testing", "bitget"]
 
 [[example]]
+name = "tastytrade_mock"
+required-features = ["testing", "tastytrade"]
+
+[[example]]
 name = "bybit_testnet"
 required-features = ["testing", "bybit"]
 

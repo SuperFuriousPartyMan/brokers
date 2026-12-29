@@ -68,6 +68,8 @@ pub struct State {
     pub scope: String,
     /// The accounts the sign-in lists.
     pub accounts: Vec<String>,
+    /// The stocks that exist, besides the index.
+    pub listed: Vec<String>,
     pub frozen: bool,
     pub authority: String,
     /// Create the order, then drop the connection without replying.
@@ -101,6 +103,7 @@ impl Default for State {
             tokens: Vec::new(),
             scope: "read trade openid".to_owned(),
             accounts: vec![ACCOUNT.to_owned()],
+            listed: vec![MARKET.to_owned(), CLASS_MARKET.to_owned()],
             frozen: false,
             authority: "owner".to_owned(),
             drop_reply_after_create: false,
@@ -357,18 +360,15 @@ fn route(state: &mut State, request: &RecordedRequest) -> Reply {
         return data(json!({ "items": items }));
     }
     if method == "GET" && path == "/instruments/equities/active" {
-        let items = vec![
-            equity(MARKET),
-            equity(CLASS_MARKET),
-            json!({"symbol": "FIDX", "is-index": true}),
-        ];
+        let mut items: Vec<Value> = state.listed.iter().map(|s| equity(s)).collect();
+        items.push(json!({"symbol": "FIDX", "is-index": true}));
         return page(items, number("page-offset", 0), number("per-page", 1000));
     }
     if method == "GET"
         && let Some(symbol) = path.strip_prefix("/instruments/equities/")
     {
         let symbol = decode(symbol);
-        return if symbol == MARKET || symbol == CLASS_MARKET {
+        return if state.listed.contains(&symbol) {
             data(equity(&symbol))
         } else {
             refusal(404, "not_found", "Instrument not found")
@@ -380,7 +380,7 @@ fn route(state: &mut State, request: &RecordedRequest) -> Reply {
             .get("equity")
             .map(|list| {
                 list.split(',')
-                    .filter(|s| *s == MARKET || *s == CLASS_MARKET)
+                    .filter(|s| state.listed.iter().any(|l| l == s))
                     .map(|s| {
                         json!({"symbol": s, "bid": "999.50", "ask": "1000.50",
                             "last": "1000.00", "updated-at": rfc3339(now)})

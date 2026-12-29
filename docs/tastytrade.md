@@ -78,6 +78,12 @@ symbol with another shape (`EUR/USD`, `/ES:XCME`, `HSI:HK`) is not read.
 * `total-fees` as a cost on both sides.
 * The `symbol` spelling of share classes in market data.
 
+## Trying it without an account
+
+```bash
+cargo run --example tastytrade_mock --features testing,tastytrade
+```
+
 ## First live run
 
 1. Sandbox: connect, preview, place a limit order, change its price, cancel it; a market order to
