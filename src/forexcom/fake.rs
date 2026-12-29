@@ -38,6 +38,8 @@ pub struct Account {
     pub expired: bool,
     /// Turn the next reads away as too many.
     pub throttled: bool,
+    /// Answer the trade history that there is no data.
+    pub no_trades: bool,
     /// Every request, as `METHOD path`.
     pub requests_seen: Vec<String>,
 }
@@ -180,6 +182,7 @@ fn route(account: &Account, path: &str, query: &str) -> Reply {
         api::POSITIONS => list("OpenPositions", &account.positions),
         api::ORDERS => list("ActiveStopLimitOrders", &account.orders),
         api::ORDER_HISTORY => list("StopLimitOrderHistory", &account.order_history),
+        api::TRADE_HISTORY if account.no_trades => failure(400, 5001, "NoDataAvailable"),
         api::TRADE_HISTORY => list("TradeHistory", &account.trades),
         _ => failure(404, 0, "NotFound"),
     }

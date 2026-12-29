@@ -320,6 +320,8 @@ fn the_poll_says_to_read_again_only_when_something_changed() {
 #[test]
 fn the_runtime_reads_the_account_and_refuses_orders() {
     let fake = holding();
+    // A history with nothing in it must not hold the account back.
+    fake.with_account(|a| a.no_trades = true);
     let config = RuntimeConfig::new(
         fake.env(),
         Arc::new(MemoryJournal::new()),

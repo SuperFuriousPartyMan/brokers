@@ -24,6 +24,7 @@ pub const TRADE_HISTORY: &str = "/TradingAPI/order/tradehistory";
 const BAD_CREDENTIALS: i64 = 4010;
 const BAD_SESSION: i64 = 4011;
 const THROTTLED: i64 = 5002;
+const NO_DATA: i64 = 5001;
 /// The longest CIAPI text that is repeated in an error.
 const ECHO_LIMIT: usize = 200;
 
@@ -238,6 +239,12 @@ fn refine(mut error: BrokerError, words: Option<String>) -> BrokerError {
                 retry_after_ms: None,
             };
             error.user_text = "FOREX.com asked to slow down.".to_owned();
+        }
+        // A list with nothing to say is not a fault of the request: a history that answers this
+        // must not hold back the positions.
+        Some(NO_DATA) => {
+            error.kind = ErrorKind::NotFound;
+            error.user_text = "FOREX.com has no data for that.".to_owned();
         }
         _ => {
             if let (ErrorKind::Rejected, Some(words)) = (error.kind, words) {
