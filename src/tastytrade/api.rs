@@ -92,7 +92,7 @@ impl Api {
         self.http
             .post(path, body)
             .map(data_of)
-            .map_err(|error| self.refine(error, Op::Place))
+            .map_err(|error| self.written(error, Op::Place))
     }
 
     /// `PATCH` an order. Sent once.
@@ -101,7 +101,7 @@ impl Api {
         self.http
             .patch(path, body)
             .map(data_of)
-            .map_err(|error| self.refine(error, Op::Change))
+            .map_err(|error| self.written(error, Op::Change))
     }
 
     /// `DELETE` an order. Sent once.
@@ -110,7 +110,16 @@ impl Api {
         self.http
             .delete(path)
             .map(data_of)
-            .map_err(|error| self.refine(error, Op::Cancel))
+            .map_err(|error| self.written(error, Op::Cancel))
+    }
+
+    /// A failed write. It is never sent again; a token that was refused is dropped, so that the
+    /// next request signs in anew.
+    fn written(&self, error: BrokerError, op: Op) -> BrokerError {
+        if error.kind == ErrorKind::Auth {
+            self.signer.invalidate();
+        }
+        self.refine(error, op)
     }
 
     /// Signs in before a write, so that a failure to do so is known to have sent nothing.

@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 
 use super::connection::{TastytradeConnection, items_of, object_of, unreadable};
 use super::mapping::{self, client_id_ok, fills_from, order_body, order_from};
-use super::wire::{DryRunDto, NoteDto, OrderDto, decimal, text};
+use super::wire::{DryRunDto, NoteDto, OrderDto, text};
 use crate::adapter::Connection;
 use crate::error::{BrokerError, ErrorKind, Result};
 use crate::model::edit::{EditIssue, edit_issues};
@@ -26,6 +26,10 @@ const DEFAULT_PAGE: u32 = 50;
 /// How far back orders and fills are listed when no start is asked for.
 const HISTORY_MS: i64 = 365 * DAY_MS;
 const DAY_MS: i64 = 24 * 3600 * 1000;
+/// The most orders `orders/live` lists in one page, and how many pages are read before the list is
+/// given up on: today's orders in every status, so a busy day has more than one page.
+const LIVE_PAGE: &str = "200";
+const MAX_LIVE_PAGES: u32 = 25;
 /// How many pages are searched for an unconfirmed order before the answer is "cannot say".
 const MAX_FIND_PAGES: u32 = 10;
 
@@ -75,9 +79,42 @@ impl TastytradeConnection {
         Ok(OrderPage { rows, more })
     }
 
+    /// Every page of today's orders. A page missing would hide a working order.
     fn live_rows(&self) -> Result<Vec<OrderDto>> {
-        items_of(&self.api.read(&self.path("orders/live"), &[])?)
-            .ok_or_else(|| unreadable(self.env.label, "the open orders"))
+        let path = self.path("orders/live");
+        let mut rows: Vec<OrderDto> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for page in 0..MAX_LIVE_PAGES {
+            let offset = page.to_string();
+            let reply = self
+                .api
+                .full_read(&path, &[("per-page", LIVE_PAGE), ("page-offset", &offset)])?;
+            let found: Vec<OrderDto> = reply
+                .get("data")
+                .and_then(items_of)
+                .ok_or_else(|| unreadable(self.env.label, "the open orders"))?;
+            // An order placed between two pages moves one row onto the next.
+            rows.extend(
+                found
+                    .into_iter()
+                    .filter(|row| text(&row.id).is_none_or(|id| seen.insert(id))),
+            );
+            let pages = reply
+                .get("pagination")
+                .and_then(|p| p.get("total-pages"))
+                .and_then(Value::as_u64)
+                .unwrap_or(1);
+            if u64::from(page) + 1 >= pages {
+                return Ok(rows);
+            }
+        }
+        Err(BrokerError::new(
+            ErrorKind::Transient,
+            format!(
+                "{} has more orders today than can be read at once.",
+                self.env.label
+            ),
+        ))
     }
 
     fn order_path(&self, id: &OrderId) -> Option<String> {
@@ -172,7 +209,7 @@ impl TastytradeConnection {
             && let Some(dto) =
                 self.checked(&self.path("orders/dry-run"), &body, &mut preview.problems)?
         {
-            preview.fees = dto.fee_calculation.and_then(|f| decimal(&f.total_fees));
+            preview.fees = dto.fee_calculation.and_then(|f| f.cost());
             preview.warnings = notes(&dto.warnings)
                 .map(|(_, text)| self.api.safe(&text))
                 .collect();
@@ -527,7 +564,7 @@ impl TastytradeConnection {
                 &mut problems,
             )?
         {
-            fees = dto.fee_calculation.and_then(|f| decimal(&f.total_fees));
+            fees = dto.fee_calculation.and_then(|f| f.cost());
         }
         let (bid, ask) = self.best_prices(&order.product);
         let size = order.size.map(|size| size.amount());

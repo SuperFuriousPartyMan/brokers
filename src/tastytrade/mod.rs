@@ -26,6 +26,8 @@ mod mapping;
 #[cfg(test)]
 mod network_tests;
 mod orders;
+#[cfg(any(test, feature = "testing"))]
+pub mod sandbox;
 pub mod signer;
 mod stream;
 mod wire;
@@ -51,6 +53,9 @@ pub(crate) struct Environment {
     pub stream_name: &'static str,
     /// Whether `/market-data` answers here. The sandbox's does not.
     pub has_quotes: bool,
+    /// Whether order requests name the version of the order API. The sandbox is reported not to
+    /// take the header.
+    pub versioned: bool,
 }
 
 pub(crate) static LIVE: Environment = Environment {
@@ -60,6 +65,7 @@ pub(crate) static LIVE: Environment = Environment {
     ws_url: "wss://streamer.tastyworks.com",
     stream_name: "tastytrade-account-stream",
     has_quotes: true,
+    versioned: true,
 };
 
 pub(crate) static SANDBOX: Environment = Environment {
@@ -69,6 +75,7 @@ pub(crate) static SANDBOX: Environment = Environment {
     ws_url: "wss://streamer.cert.tastyworks.com",
     stream_name: "tastytrade-sandbox-account-stream",
     has_quotes: false,
+    versioned: false,
 };
 
 fn resolve(descriptor: &'static Descriptor, market: &MarketRef) -> ProductResolution {

@@ -36,8 +36,8 @@ const FIELDS: &[CredentialField] = &[
     },
 ];
 
-/// Far below any limit tastytrade documents, and gentle on a sign-in that is shared with the
-/// user's other tools.
+/// Gentle on a sign-in that is shared with the user's other tools. Some account endpoints are said
+/// to take one request a second; a request answered 429 waits and, if it only reads, is repeated.
 const REQUEST_GAP_MS: u64 = 250;
 
 pub static DESCRIPTOR: Descriptor = Descriptor {

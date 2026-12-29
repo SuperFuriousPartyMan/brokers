@@ -310,6 +310,59 @@ fn an_order_goes_out_once_with_the_confirmed_digits_and_reads_back() {
 }
 
 #[test]
+fn order_requests_name_their_version_on_the_live_service_only() {
+    for (broker, expected) in [
+        (&Tastytrade as &dyn Broker, Some("20261012".to_owned())),
+        (&TastytradeSandbox, None),
+    ] {
+        let exchange = TastytradeExchange::start();
+        let connection = broker
+            .connect(&credentials(), &exchange.env(Arc::new(SystemClock)))
+            .unwrap();
+        place(connection.as_ref(), &exchange.draft(), "c1");
+        connection.open_orders().unwrap();
+        let versions = exchange.rest.with_state(|s| s.versions.clone());
+        assert!(!versions.is_empty());
+        assert!(versions.iter().all(|v| *v == expected), "{versions:?}");
+    }
+}
+
+#[test]
+fn every_page_of_todays_orders_is_read() {
+    let exchange = TastytradeExchange::start();
+    let connection = connect(&exchange);
+    for n in 0..5 {
+        place(connection.as_ref(), &exchange.draft(), &format!("c{n}"));
+    }
+    exchange.rest.with_state(|s| s.live_page = 2);
+    assert_eq!(connection.open_orders().unwrap().len(), 5);
+    // The oldest is on the last page, and is still found by its id.
+    assert!(
+        connection
+            .find_by_client_id(&ClientOrderId::new("c0"), 0)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn a_token_refused_on_a_write_is_replaced_for_the_next_request() {
+    let exchange = TastytradeExchange::start();
+    let connection = connect(&exchange);
+    exchange
+        .rest
+        .with_state(|s| s.status_for_next_write = Some(401));
+    let error = connection
+        .place(&exchange.draft(), &ClientOrderId::new("c1"))
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Auth);
+    assert_eq!(exchange.order_posts(), 1, "not sent again");
+    let before = token_requests(&exchange);
+    connection.balances().unwrap();
+    assert_eq!(token_requests(&exchange), before + 1);
+}
+
+#[test]
 fn a_failed_write_is_never_repeated_and_stays_unknown() {
     let exchange = TastytradeExchange::start();
     let connection = connect(&exchange);

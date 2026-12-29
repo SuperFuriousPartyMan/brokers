@@ -35,6 +35,9 @@ impl RequestSigner for Unsigned {
     }
 }
 
+/// The version of the order API this adapter is written for.
+pub(super) const ORDER_API_VERSION: &str = "20261012";
+
 #[derive(Default)]
 struct State {
     /// The access token and when it stops being used.
@@ -51,6 +54,8 @@ pub struct TastytradeSigner {
     refresh_token: String,
     clock: Arc<dyn Clock>,
     label: &'static str,
+    /// Whether order requests carry [`ORDER_API_VERSION`].
+    versioned: bool,
     state: Mutex<State>,
 }
 
@@ -69,6 +74,7 @@ impl TastytradeSigner {
         refresh_token: &str,
         clock: Arc<dyn Clock>,
         label: &'static str,
+        versioned: bool,
     ) -> Self {
         Self {
             http,
@@ -76,6 +82,7 @@ impl TastytradeSigner {
             refresh_token: refresh_token.trim().to_owned(),
             clock,
             label,
+            versioned,
             state: Mutex::default(),
         }
     }
@@ -187,11 +194,17 @@ fn scope_allows_trading(token: &str) -> Option<bool> {
 }
 
 impl RequestSigner for TastytradeSigner {
-    fn headers(&self, _request: &RequestParts<'_>) -> Result<Vec<(String, String)>> {
-        Ok(vec![(
+    fn headers(&self, request: &RequestParts<'_>) -> Result<Vec<(String, String)>> {
+        let mut headers = vec![(
             "Authorization".to_owned(),
             format!("Bearer {}", self.token()?),
-        )])
+        )];
+        // Without a version the order endpoints answer as their oldest one, which tastytrade will
+        // remove.
+        if self.versioned && request.path.contains("/orders") {
+            headers.push(("Accept-Version".to_owned(), ORDER_API_VERSION.to_owned()));
+        }
+        Ok(headers)
     }
 }
 

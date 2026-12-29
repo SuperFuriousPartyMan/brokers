@@ -33,10 +33,11 @@ use crate::net::Network;
 use crate::scrub::Scrubber;
 use crate::secret::Credentials;
 
-/// How many instruments one page of the list asks for (the documented maximum).
-const INSTRUMENT_PAGE: usize = 5_000;
+/// How many instruments one page of the list asks for. No maximum is documented; the reply says
+/// how many pages there are.
+const INSTRUMENT_PAGE: usize = 1_000;
 /// More pages than this is a list that does not end.
-const MAX_INSTRUMENT_PAGES: usize = 20;
+const MAX_INSTRUMENT_PAGES: usize = 60;
 
 pub struct TastytradeConnection {
     pub(super) env: &'static Environment,
@@ -169,6 +170,7 @@ impl TastytradeConnection {
             refresh_token,
             Arc::clone(&env.clock),
             label,
+            environment.versioned,
         ));
         let api = Arc::new(Api::new(
             client(Arc::clone(&signer) as Arc<dyn RequestSigner>),

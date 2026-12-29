@@ -30,6 +30,10 @@ pub const ACCOUNT: &str = "5WT00001";
 pub const MARKET: &str = "FAKE";
 /// A share class, spelt with a slash.
 pub const CLASS_MARKET: &str = "FAKE/B";
+/// The sandbox's tickers with scripted outcomes, once listed: rests, fills at once, is rejected.
+pub const RESTING_MARKET: &str = "TK";
+pub const FILLED_MARKET: &str = "SWBI";
+pub const REJECTED_MARKET: &str = "NAT";
 pub const PRICE: &str = "1000.00";
 
 pub fn credentials() -> Credentials {
@@ -90,8 +94,14 @@ pub struct State {
     pub requests_seen: Vec<String>,
     /// Every body sent to create an order.
     pub order_bodies: Vec<Value>,
+    /// The `Accept-Version` of every order request.
+    pub versions: Vec<Option<String>>,
     /// Every `PATCH` body.
     pub patch_bodies: Vec<Value>,
+    /// The most orders one page of `orders/live` lists.
+    pub live_page: usize,
+    /// Where an order's changes are announced, once a test asks for it.
+    push: Option<Arc<StreamInner>>,
 }
 
 impl Default for State {
@@ -115,7 +125,10 @@ impl Default for State {
             status_for_next_write: None,
             requests_seen: Vec::new(),
             order_bodies: Vec::new(),
+            versions: Vec::new(),
             patch_bodies: Vec::new(),
+            live_page: 200,
+            push: None,
         }
     }
 }
@@ -246,6 +259,11 @@ impl FakeTastytrade {
             state
                 .requests_seen
                 .push(format!("{} {}", request.method, request.path()));
+            if request.path().contains("/orders") {
+                state
+                    .versions
+                    .push(request.header("accept-version").map(str::to_owned));
+            }
             if request.header("user-agent").is_none() {
                 return Reply::json(401, "<html>unauthorized</html>");
             }
@@ -347,6 +365,13 @@ fn route(state: &mut State, request: &RecordedRequest) -> Reply {
             .unwrap_or(default)
     };
     let account = format!("/accounts/{ACCOUNT}/");
+    if path.contains("/orders")
+        && request
+            .header("accept-version")
+            .is_some_and(|version| version != "20261012")
+    {
+        return refusal(406, "406", "The requested version is not supported.");
+    }
     if method == "GET" && path == "/customers/me/accounts" {
         let items: Vec<Value> = state
             .accounts
@@ -417,8 +442,14 @@ fn route(state: &mut State, request: &RecordedRequest) -> Reply {
         ("POST", "orders") => create(state, request),
         ("GET", "orders/live") => {
             let items: Vec<Value> = state.orders.iter().rev().map(order_json).collect();
-            data(json!({ "items": items }))
+            let per_page = number("per-page", 100).min(state.live_page);
+            page(items, number("page-offset", 0), per_page)
         }
+        ("GET", "orders") if !query.contains_key("start-date") => refusal(
+            400,
+            "validation_error",
+            "start-date or start-at is required",
+        ),
         ("GET", "orders") => {
             let symbol = query.get("underlying-symbol");
             let items: Vec<Value> = state
@@ -438,6 +469,20 @@ fn route(state: &mut State, request: &RecordedRequest) -> Reply {
             }
         }
         _ => refusal(404, "not_found", "No such route"),
+    }
+}
+
+/// Sends the order as it now is to whoever is subscribed, if a test asked for that.
+fn announce_change(state: &State, id: &str) {
+    if let Some(stream) = &state.push
+        && let Some(order) = state.orders.iter().find(|o| o.id == id)
+    {
+        let message = json!({"type": "Order", "data": order_json(order), "timestamp": 1});
+        stream
+            .outbox
+            .lock()
+            .expect("outbox")
+            .push_back(message.to_string());
     }
 }
 
@@ -490,10 +535,27 @@ fn create(state: &mut State, request: &RecordedRequest) -> Reply {
         created_ms: now,
         updated_ms: now,
     };
+    let mut order = order;
+    match order.body["legs"][0]["symbol"].as_str() {
+        Some(REJECTED_MARKET) => order.status = "Rejected".to_owned(),
+        Some(FILLED_MARKET) => {
+            let quantity = remaining(&order).to_string();
+            order.status = "Filled".to_owned();
+            order.filled.clone_from(&quantity);
+            order.fills.push(FakeFill {
+                id: "1".to_owned(),
+                quantity,
+                time_ms: now,
+            });
+        }
+        _ => {}
+    }
     // `Routed` is how a new order is first reported; it is `Live` a moment later.
     let mut shown = order_json(&order);
     shown["status"] = json!("Routed");
+    let id = order.id.clone();
     state.orders.push(order);
+    announce_change(state, &id);
     if let Some(status) = state.status_after_create.take() {
         refusal(status, "server_error", "internal server error")
     } else if state.drop_reply_after_create {
@@ -521,7 +583,15 @@ fn single_order(state: &mut State, method: &str, id: &str, request: &RecordedReq
                     "the order could not be cancelled",
                 );
             }
-            state.orders[index].status = "Cancel Requested".to_owned();
+            // The scripted resting ticker cancels at once; the others are asked first.
+            state.orders[index].status =
+                if state.orders[index].body["legs"][0]["symbol"] == RESTING_MARKET {
+                    "Cancelled"
+                } else {
+                    "Cancel Requested"
+                }
+                .to_owned();
+            announce_change(state, id);
             data(order_json(&state.orders[index]))
         }
         "PATCH" => {
@@ -546,7 +616,10 @@ fn single_order(state: &mut State, method: &str, id: &str, request: &RecordedReq
             state.orders[index].status = "Cancelled".to_owned();
             state.orders[index].replacing = Some(new.id.clone());
             let reply = order_json(&new);
+            let new_id = new.id.clone();
             state.orders.push(new);
+            announce_change(state, id);
+            announce_change(state, &new_id);
             data(reply)
         }
         _ => refusal(404, "not_found", "No such route"),
@@ -723,6 +796,12 @@ impl TastytradeExchange {
             rest: FakeTastytrade::start(),
             stream: FakeStream::start(),
         }
+    }
+
+    /// Announces on the streamer every order the REST calls create or change, as tastytrade does.
+    pub fn announce_rest_changes(&self) {
+        let stream = Arc::clone(&self.stream.inner);
+        self.rest.with_state(|s| s.push = Some(stream));
     }
 
     fn announce(&self, id: &str, status: &str, filled: &str) {

@@ -107,8 +107,10 @@ fn connect_message(account: &str, token: &str) -> String {
     .to_string()
 }
 
-fn heartbeat_message(token: &str) -> String {
-    json!({"action": "heartbeat", "auth-token": format!("Bearer {token}")}).to_string()
+fn heartbeat_message(token: &str, request_id: u64) -> String {
+    json!({"action": "heartbeat", "auth-token": format!("Bearer {token}"),
+        "request-id": request_id})
+    .to_string()
 }
 
 fn session(
@@ -142,6 +144,8 @@ fn session(
     let deadline = Instant::now() + silence;
     let mut next_beat = Instant::now() + beat;
     let mut live = false;
+    // 1 was the subscription's.
+    let mut request_id = 1;
     loop {
         if stop.load(Ordering::Acquire) {
             let _ = socket.close(None);
@@ -161,7 +165,8 @@ fn session(
                 Ok(token) => token,
                 Err(error) => return Ended::Failed(error.to_string()),
             };
-            if let Err(error) = socket.send(Message::text(heartbeat_message(&token))) {
+            request_id += 1;
+            if let Err(error) = socket.send(Message::text(heartbeat_message(&token, request_id))) {
                 return Ended::Failed(format!("the connection failed: {error}"));
             }
         }
@@ -214,6 +219,18 @@ fn text_of<'a>(value: &'a Value, key: &str) -> &'a str {
 
 /// One message from the server.
 fn handle(message: &Value, sink: &dyn EventSink) -> Handled {
+    // Several messages may come wrapped in one.
+    if let Some(batch) = message.get("results").and_then(Value::as_array) {
+        let mut answer = Handled::Done;
+        for one in batch {
+            match handle(one, sink) {
+                Handled::Done => {}
+                failed @ Handled::Failed(_) => return failed,
+                connected => answer = connected,
+            }
+        }
+        return answer;
+    }
     match text_of(message, "status") {
         "error" => {
             let why = text_of(message, "message");
@@ -262,9 +279,23 @@ mod tests {
         assert_eq!(connect["action"], "connect");
         assert_eq!(connect["value"], json!(["5WT00001"]));
         assert_eq!(connect["auth-token"], "Bearer tok");
-        let beat: Value = serde_json::from_str(&heartbeat_message("tok")).unwrap();
+        let beat: Value = serde_json::from_str(&heartbeat_message("tok", 2)).unwrap();
+        assert_eq!(beat["request-id"], 2);
         assert_eq!(beat["action"], "heartbeat");
         assert_eq!(beat["auth-token"], "Bearer tok");
+    }
+
+    #[test]
+    fn messages_wrapped_together_are_each_read() {
+        let sink = Collect::default();
+        let order = |id: u32| {
+            json!({"type": "Order", "data": {"id": id, "status": "Live", "order-type": "Limit",
+                "legs": [{"instrument-type": "Equity", "symbol": "AAPL",
+                    "action": "Buy to Open", "quantity": 1, "remaining-quantity": 1}]}})
+        };
+        let batch = json!({"results": [{"status": "ok", "action": "connect"}, order(1), order(2)]});
+        assert_eq!(handle(&batch, &sink), Handled::Connected);
+        assert_eq!(sink.0.lock().unwrap().len(), 2);
     }
 
     #[test]

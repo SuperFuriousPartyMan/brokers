@@ -205,11 +205,11 @@ pub fn status(text: &str, replaced: bool) -> (OrderStatus, Option<String>) {
     match text {
         "Received" | "Routed" | "In Flight" | "Contingent" => (OrderStatus::Pending, None),
         "Live" => (OrderStatus::Open, None),
-        "Cancel Requested" => (OrderStatus::CancelQueued, None),
+        "Cancel Requested" | "Remove Pending" => (OrderStatus::CancelQueued, None),
         "Replace Requested" => (OrderStatus::EditQueued, None),
         "Filled" => (OrderStatus::Filled, None),
         "Cancelled" if replaced => (OrderStatus::Cancelled, Some(REPLACED_REASON.to_owned())),
-        "Cancelled" | "Partially Removed" | "Removed" => (OrderStatus::Cancelled, None),
+        "Cancelled" | "Partially Removed" | "Removed" | "Dead" => (OrderStatus::Cancelled, None),
         "Expired" => (OrderStatus::Expired, None),
         "Rejected" => (OrderStatus::Failed, None),
         _ => (OrderStatus::Unknown, None),
@@ -271,6 +271,14 @@ pub fn order_from(dto: &OrderDto) -> Option<LiveOrder> {
         _ => Decimal::ZERO,
     };
     let filled = fill_size.max(done);
+    // tastytrade reports an order that just filled as still `Live`, its fill already listed, a
+    // moment before it calls it `Filled`. Nothing is left of it to work, change or cancel.
+    let status =
+        if status.is_working() && quantity.is_some_and(|q| q > Decimal::ZERO && filled >= q) {
+            OrderStatus::Filled
+        } else {
+            status
+        };
     let average = (fill_size > Decimal::ZERO).then(|| (fill_value / fill_size).normalize());
     let limit = matches!(order_type, OrderType::Limit | OrderType::StopLimit);
     let stop = matches!(order_type, OrderType::StopLimit | OrderType::StopMarket);
@@ -522,6 +530,30 @@ mod tests {
         assert_eq!(read.limit_price, Some(d("150.50")));
         assert_eq!(read.updated_ms, Some(1_745_962_406_000));
         assert_eq!(read.created_ms, Some(1_745_962_405_535));
+    }
+
+    #[test]
+    fn a_working_order_with_nothing_left_is_already_filled() {
+        let at = |status: &str, remaining: u32| {
+            let fills = if remaining == 0 {
+                json!([{"fill-id": "1", "quantity": 1, "fill-price": "10.505"}])
+            } else {
+                json!([])
+            };
+            order(
+                json!({"id": 1, "status": status, "order-type": "Limit", "price": "10.51",
+                "legs": [{"instrument-type": "Equity", "symbol": "NOK", "action": "Buy to Open",
+                    "quantity": 1, "remaining-quantity": remaining, "fills": fills}]}),
+            )
+            .unwrap()
+            .status
+        };
+        // The order tastytrade sends them in: routed, then live with the fill on it, then filled.
+        assert_eq!(at("Routed", 1), OrderStatus::Pending);
+        assert_eq!(at("Live", 0), OrderStatus::Filled);
+        assert_eq!(at("Filled", 0), OrderStatus::Filled);
+        assert_eq!(at("Live", 1), OrderStatus::Open);
+        assert_eq!(at("Cancel Requested", 0), OrderStatus::Filled);
     }
 
     #[test]
