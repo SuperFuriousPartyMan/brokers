@@ -23,6 +23,11 @@ use crate::secret::Credentials;
 pub use connection::ForexComConnection;
 pub use descriptor::{DESCRIPTOR, ID};
 
+/// The keys of the credential fields.
+pub use descriptor::{
+    APP_KEY as FIELD_APP_KEY, PASSWORD as FIELD_PASSWORD, USERNAME as FIELD_USERNAME,
+};
+
 /// The id of the market FOREX.com names `name`: capitals, each run of anything but letters and
 /// digits written as one `_` (`EUR/USD` is `EUR_USD`, `Germany 40` is `GERMANY_40`). The
 /// application files its FOREX.com charts under the same ids.
