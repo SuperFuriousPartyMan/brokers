@@ -230,6 +230,10 @@ pub fn run_all(fresh: impl Fn() -> Box<dyn Exchange>) {
             an_order_never_placed_is_announced_once,
         ),
         (
+            "setting the clock settles nothing",
+            setting_the_clock_settles_nothing,
+        ),
+        (
             "a wanted price is read and never shown once old",
             a_wanted_price_is_read_and_never_shown_once_old,
         ),
@@ -538,23 +542,31 @@ fn a_revoked_key_stops_trading(exchange: &dyn Exchange) {
 
 fn a_rate_limit_does_not_resend_an_order(exchange: &dyn Exchange) {
     let f = Fixture::start(exchange);
-    f.wait_live();
-    exchange.rate_limit_next(1);
-    match f.runtime.submit(exchange.draft(), f.account()).wait() {
-        Err(error) => {
-            assert!(
+    for _ in 0..10 {
+        f.wait_live();
+        exchange.rate_limit_next(1);
+        match f.runtime.submit(exchange.draft(), f.account()).wait() {
+            // A background read took the one rate-limited answer and orders are paused until it has
+            // been made again: refused before anything was sent.
+            Err(error) if error.kind == ErrorKind::Transient && exchange.order_posts() == 0 => {
+                exchange.rate_limit_next(0);
+                continue;
+            }
+            Err(error) => assert!(
                 matches!(
                     error.kind,
                     ErrorKind::RateLimited { .. } | ErrorKind::OutcomeUnknown
                 ),
                 "{error:?}"
-            );
-            assert_eq!(exchange.order_posts(), 1, "one attempt, never repeated");
+            ),
+            // A background read took it and the order went through.
+            Ok(_) => {}
         }
-        // A background read took the one rate-limited answer; the order went through once.
-        Ok(_) => assert_eq!(exchange.order_posts(), 1),
+        assert_eq!(exchange.order_posts(), 1, "one attempt, never repeated");
+        f.runtime.stop();
+        return;
     }
-    f.runtime.stop();
+    panic!("the order never got its turn");
 }
 
 fn an_unreadable_journal_blocks_new_orders_but_not_cancels(exchange: &dyn Exchange) {
@@ -674,6 +686,7 @@ fn an_order_never_placed_is_announced_once(exchange: &dyn Exchange) {
             draft: exchange.draft(),
             // Just sent, so it is not yet believed to be missing.
             created_ms: SystemClock.now_ms(),
+            expires_ms: None,
         })
         .unwrap();
     let f = Fixture::start_with(exchange, journal);
@@ -704,6 +717,35 @@ fn an_order_never_placed_is_announced_once(exchange: &dyn Exchange) {
     f.runtime.stop();
 }
 
+/// Somebody sets the computer's clock an hour ahead, and back: no time has passed, and an order that
+/// was just sent may still be live. (A broker that reads the time of a request may refuse the key
+/// meanwhile. That settles nothing either.)
+fn setting_the_clock_settles_nothing(exchange: &dyn Exchange) {
+    use crate::adapter::{Clock, SystemClock};
+    use crate::model::pending::PendingSubmission;
+    let journal = Arc::new(MemoryJournal::new());
+    let broker = exchange.broker().descriptor().id;
+    journal
+        .record(&PendingSubmission {
+            broker,
+            account: exchange.account(),
+            client_id: crate::model::types::ClientOrderId::new("just-sent"),
+            draft: exchange.draft(),
+            created_ms: SystemClock.now_ms(),
+            expires_ms: None,
+        })
+        .unwrap();
+    let f = Fixture::start_with(exchange, journal);
+    f.wait_live();
+    for step in [3_600_000, -3_600_000] {
+        f.clock.set_ahead(step);
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(f.journal.unresolved(broker).unwrap().len(), 1, "{step}");
+        assert!(f.notices.kinds().is_empty(), "{step}");
+    }
+    f.runtime.stop();
+}
+
 fn a_failed_lookup_keeps_the_unconfirmed_order(exchange: &dyn Exchange) {
     use crate::adapter::{Clock, SystemClock};
     use crate::model::pending::{PendingJournal, PendingSubmission};
@@ -718,6 +760,7 @@ fn a_failed_lookup_keeps_the_unconfirmed_order(exchange: &dyn Exchange) {
             draft: exchange.draft(),
             // Just sent: an older one that is not listed is believed not to have been placed.
             created_ms: SystemClock.now_ms(),
+            expires_ms: None,
         })
         .unwrap();
     let f = Fixture::start_with(exchange, journal);

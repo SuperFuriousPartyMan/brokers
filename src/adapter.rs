@@ -2,10 +2,12 @@
 //! [`Connection`] is one authenticated session. Both are blocking: they run on worker threads and
 //! never on an interface thread.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use rust_decimal::Decimal;
 
 use crate::error::Result;
 use crate::model::capabilities::Capabilities;
@@ -160,6 +162,24 @@ pub struct Session {
 /// logic can be tested without sleeping.
 pub trait Clock: Send + Sync {
     fn now_ms(&self) -> i64;
+
+    /// Milliseconds since some fixed moment. Setting the computer's clock does not move it, so it
+    /// is what a wait is measured with that must not end early.
+    fn uptime_ms(&self) -> i64 {
+        static START: OnceLock<Instant> = OnceLock::new();
+        let since = START.get_or_init(Instant::now).elapsed().as_millis();
+        i64::try_from(since).unwrap_or(i64::MAX)
+    }
+}
+
+/// What a connection read and decided about one order right before it is recorded and sent.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Prepared {
+    /// The worst price a market order is sent with, where the venue has to be given one.
+    pub worst_price: Option<Decimal>,
+    /// The time, on the venue's clock, after which the venue refuses the order. Set by
+    /// [`crate::submit`] from [`Connection::order_deadline_ms`], once nothing more has to be read.
+    pub expires_ms: Option<i64>,
 }
 
 pub struct SystemClock;
@@ -419,6 +439,38 @@ pub trait Connection: Send + Sync {
     ) -> Result<Page<LiveOrder>>;
 
     fn fills(&self, filter: &FillFilter, cursor: Option<&str>) -> Result<Page<LiveFill>>;
+
+    /// Reads and decides everything an order needs before it can be sent, and sends nothing: an
+    /// error here means that nothing left this computer. What takes time belongs here and not in
+    /// [`Connection::place_prepared`], since the order's time runs from the end of it.
+    fn prepare(&self, draft: &OrderDraft) -> Result<Prepared> {
+        let _ = draft;
+        Ok(Prepared::default())
+    }
+
+    /// Until when, on the venue's own clock, it would accept an order sent now. `None` where an
+    /// order carries no such limit. Asks nothing.
+    fn order_deadline_ms(&self) -> Option<i64> {
+        None
+    }
+
+    /// The venue's time, as far as it is known without asking, for comparing with
+    /// [`Connection::order_deadline_ms`]. Never this computer's clock.
+    fn venue_now_ms(&self) -> Option<i64> {
+        None
+    }
+
+    /// [`Connection::place`] with what [`Connection::prepare`] found. The same promises: sent once,
+    /// never repeated.
+    fn place_prepared(
+        &self,
+        draft: &OrderDraft,
+        client_id: &ClientOrderId,
+        prepared: &Prepared,
+    ) -> Result<PlacedOrder> {
+        let _ = prepared;
+        self.place(draft, client_id)
+    }
 
     /// The order placed under `client_id` at or after `since_ms`, if the broker lists one.
     fn find_by_client_id(

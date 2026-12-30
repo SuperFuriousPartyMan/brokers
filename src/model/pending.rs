@@ -30,7 +30,13 @@ pub struct PendingSubmission {
     pub account: AccountId,
     pub client_id: ClientOrderId,
     pub draft: OrderDraft,
+    /// When it was sent, on this computer's clock. For showing and for searching, not for deciding
+    /// that it was never placed: that clock can be set.
     pub created_ms: i64,
+    /// The time, on the venue's clock, after which the venue refuses it. `None` where orders have
+    /// no such limit, and in a record written before it was kept.
+    #[serde(default)]
+    pub expires_ms: Option<i64>,
 }
 
 impl PendingSubmission {
@@ -373,6 +379,7 @@ mod tests {
                 },
             },
             created_ms: 0,
+            expires_ms: None,
         }
     }
 

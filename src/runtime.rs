@@ -689,8 +689,12 @@ struct Worker {
     holdings_error: Option<String>,
     stream_was_down: bool,
     synced_once: bool,
+    /// The time at the last look, to notice that the clock was set back.
+    clock_ms: i64,
     last_sync_ms: i64,
     last_reconcile_ms: i64,
+    /// Since when each unconfirmed order is waited for: its record's date, and the uptime then.
+    waiting: HashMap<String, (i64, i64)>,
     next_connect_ms: i64,
     connect_failures: u32,
     balances_due_ms: Option<i64>,
@@ -700,6 +704,8 @@ struct Worker {
     dirty: bool,
 }
 
+/// A clock that went back by more than this was set, and not just corrected.
+const SET_BACK_MS: i64 = 1_000;
 const CATALOGUE_TTL_MS: i64 = 10 * 60 * 1000;
 /// How long after [`BrokerRuntime::want_positions`] positions still count as being on screen.
 const POSITIONS_WANTED_MS: i64 = 15_000;
@@ -749,6 +755,8 @@ impl Worker {
             synced_once: false,
             last_sync_ms: 0,
             last_reconcile_ms: now,
+            clock_ms: now,
+            waiting: HashMap::new(),
             next_connect_ms: 0,
             connect_failures: 0,
             balances_due_ms: None,
@@ -832,8 +840,30 @@ impl Worker {
         }
     }
 
+    /// Everything here waits for a time on the computer's clock. When that is set back, what was
+    /// due soon would wait for as long as it was set back, an unconfirmed order's lookup included:
+    /// it is all due now instead.
+    fn check_clock(&mut self, now: i64) {
+        let went_back = self.clock_ms.saturating_sub(now) > SET_BACK_MS;
+        self.clock_ms = now;
+        if !went_back {
+            return;
+        }
+        self.last_sync_ms = 0;
+        self.last_reconcile_ms = 0;
+        self.positions_tried_ms = 0;
+        self.next_connect_ms = now;
+        for due in [&mut self.balances_due_ms, &mut self.fills_due_ms] {
+            *due = due.map(|_| now);
+        }
+        for refetch in &mut self.refetch {
+            refetch.due_ms = now;
+        }
+    }
+
     fn housekeeping(&mut self) {
         let now = self.now();
+        self.check_clock(now);
         if self.connection.is_none() {
             if matches!(self.snapshot.status, Status::Failed(_)) || now < self.next_connect_ms {
                 return;
@@ -1299,12 +1329,28 @@ impl Worker {
     fn load_pending(&mut self) {
         if let Some(entries) = self.own_records() {
             for entry in entries {
+                // From here on it is waited for, not only from the first lookup.
+                self.waited(&entry);
                 self.pending
                     .entry(entry.client_id.0.clone())
                     .or_insert_with(|| unknown_view(entry));
                 self.dirty = true;
             }
         }
+    }
+
+    /// How long this program has known of a record since the order was last sent. It starts again
+    /// for a record of a new attempt, and after a restart.
+    fn waited(&mut self, entry: &PendingSubmission) -> Duration {
+        let now = self.config.env.clock.uptime_ms();
+        let known = self
+            .waiting
+            .entry(entry.client_id.0.clone())
+            .or_insert((entry.created_ms, now));
+        if known.0 != entry.created_ms {
+            *known = (entry.created_ms, now);
+        }
+        Duration::from_millis(u64::try_from(now - known.1).unwrap_or_default())
     }
 
     fn reconcile_pending(&mut self) {
@@ -1323,13 +1369,16 @@ impl Worker {
                 self.dirty = true;
             }
         }
-        let now = self.config.env.clock.now_ms();
+        self.waiting
+            .retain(|id, _| entries.iter().any(|entry| &entry.client_id.0 == id));
+        let now = self.now();
         for entry in entries {
+            let waited = self.waited(&entry);
             match submit::reconcile(
                 connection.as_ref(),
                 self.config.journal.as_ref(),
                 &entry,
-                now,
+                waited,
             ) {
                 Ok(submit::Reconciled::Placed(order)) => {
                     self.pending.remove(&entry.client_id.0);
@@ -1619,8 +1668,9 @@ impl Worker {
             self.config.journal.as_ref(),
             &draft,
             &client_id,
-            now,
+            self.config.env.clock.as_ref(),
         );
+
         let result = match result {
             Ok(submitted) => {
                 let placed = submitted.placed;
@@ -1672,15 +1722,17 @@ impl Worker {
                 BrokerError::new(ErrorKind::NotFound, "That order is no longer waiting.")
             })?;
         let rules = self.broker.descriptor().client_id;
-        let now = self.now();
+        let waited = self.waited(&entry);
         let connection = self.connection.clone().ok_or_else(Self::not_connected)?;
         let result = submit::retry(
             connection.as_ref(),
             self.config.journal.as_ref(),
             &rules,
             &entry,
-            now,
+            waited,
+            self.config.env.clock.as_ref(),
         );
+
         let result = match result {
             Ok(submitted) => {
                 let placed = submitted.placed;

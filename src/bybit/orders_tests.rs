@@ -854,7 +854,7 @@ fn an_answer_without_its_list_never_passes_for_an_order_that_is_not_there() {
 fn an_unconfirmed_order_stays_in_the_journal_while_lookups_come_back_without_lists() {
     use crate::model::pending::{MemoryJournal, PendingJournal, PendingSubmission};
     use crate::model::types::AccountId;
-    use crate::submit::{Reconciled, SETTLE_MS, reconcile};
+    use crate::submit::{Reconciled, SETTLE, reconcile};
 
     let fake = FakeBybit::start();
     let connection = connect(&fake);
@@ -866,9 +866,10 @@ fn an_unconfirmed_order_stays_in_the_journal_while_lookups_come_back_without_lis
         client_id: ClientOrderId::new("never-listed"),
         draft: limit(Side::Buy, "90000.00", "0.001"),
         created_ms: 0,
+        expires_ms: None,
     };
     journal.record(&entry).unwrap();
-    let late = SETTLE_MS * 2;
+    let late = SETTLE * 2;
     // Bybit answers 200 for both lookups, with no `result.list`.
     fake.with_state(|s| {
         s.omit_lists = vec![

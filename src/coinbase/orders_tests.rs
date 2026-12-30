@@ -17,7 +17,8 @@ use crate::model::types::{
     AccountId, BrokerId, ClientOrderId, OrderDraft, OrderId, OrderKind, OrderSize, OrderStatus,
     ProductId, Side, TimeInForce,
 };
-use crate::submit::{self, Reconciled, SETTLE_MS};
+use crate::submit::{self, Reconciled, SETTLE};
+use crate::testing::FixedClock;
 
 fn d(text: &str) -> Decimal {
     Decimal::from_str(text).unwrap()
@@ -151,8 +152,14 @@ fn a_lost_reply_leaves_the_order_recorded_and_findable_not_sent_twice() {
     fake.with_state(|s| s.drop_reply_after_create = true);
     let client_id = new_client_order_id(&RULES).unwrap();
 
-    let error =
-        submit::submit(connection.as_ref(), &journal, &limit_buy(), &client_id, NOW).unwrap_err();
+    let error = submit::submit(
+        connection.as_ref(),
+        &journal,
+        &limit_buy(),
+        &client_id,
+        &FixedClock(NOW),
+    )
+    .unwrap_err();
     assert_eq!(error.kind, ErrorKind::OutcomeUnknown);
     assert_eq!(fake.posts_to_create(), 1, "sent once");
     assert_eq!(
@@ -166,7 +173,13 @@ fn a_lost_reply_leaves_the_order_recorded_and_findable_not_sent_twice() {
         .unresolved(BrokerId::new("coinbase"))
         .unwrap()
         .remove(0);
-    let found = submit::reconcile(connection.as_ref(), &journal, &entry, NOW + 5_000).unwrap();
+    let found = submit::reconcile(
+        connection.as_ref(),
+        &journal,
+        &entry,
+        Duration::from_secs(5),
+    )
+    .unwrap();
     let Reconciled::Placed(order) = found else {
         panic!("expected the order to be found")
     };
@@ -196,10 +209,17 @@ fn an_order_the_broker_does_not_list_is_believed_missing_only_after_it_has_had_t
         client_id: ClientOrderId::new("never-sent"),
         draft: limit_buy(),
         created_ms: NOW,
+        expires_ms: None,
     };
     journal.record(&entry).unwrap();
 
-    let early = submit::reconcile(connection.as_ref(), &journal, &entry, NOW + 1_000).unwrap();
+    let early = submit::reconcile(
+        connection.as_ref(),
+        &journal,
+        &entry,
+        Duration::from_secs(1),
+    )
+    .unwrap();
     assert_eq!(early, Reconciled::NotListedYet);
     assert_eq!(
         journal.unresolved(entry.broker).unwrap().len(),
@@ -207,7 +227,7 @@ fn an_order_the_broker_does_not_list_is_believed_missing_only_after_it_has_had_t
         "still unresolved"
     );
 
-    let late = submit::reconcile(connection.as_ref(), &journal, &entry, NOW + SETTLE_MS).unwrap();
+    let late = submit::reconcile(connection.as_ref(), &journal, &entry, SETTLE).unwrap();
     assert_eq!(late, Reconciled::NotPlaced);
     assert!(journal.unresolved(entry.broker).unwrap().is_empty());
 }
@@ -225,7 +245,7 @@ fn an_order_that_cannot_be_recorded_is_not_sent() {
         &journal,
         &limit_buy(),
         &ClientOrderId::new("c"),
-        NOW,
+        &FixedClock(NOW),
     )
     .unwrap_err();
     assert_eq!(error.kind, ErrorKind::Invalid);
@@ -243,7 +263,7 @@ fn a_clear_refusal_clears_the_record_and_a_success_does_too() {
         &journal,
         &limit_buy(),
         &ClientOrderId::new("a"),
-        NOW,
+        &FixedClock(NOW),
     )
     .unwrap_err();
     assert_eq!(error.kind, ErrorKind::Rejected);
@@ -258,7 +278,7 @@ fn a_clear_refusal_clears_the_record_and_a_success_does_too() {
         &journal,
         &limit_buy(),
         &ClientOrderId::new("b"),
-        NOW,
+        &FixedClock(NOW),
     )
     .unwrap();
     assert!(
@@ -277,14 +297,28 @@ fn retrying_looks_first_and_reuses_the_same_client_id() {
     let journal = MemoryJournal::new();
     fake.with_state(|s| s.drop_reply_after_create = true);
     let client_id = ClientOrderId::new("retry-1");
-    submit::submit(connection.as_ref(), &journal, &limit_buy(), &client_id, NOW).unwrap_err();
+    submit::submit(
+        connection.as_ref(),
+        &journal,
+        &limit_buy(),
+        &client_id,
+        &FixedClock(NOW),
+    )
+    .unwrap_err();
     let entry = journal
         .unresolved(BrokerId::new("coinbase"))
         .unwrap()
         .remove(0);
-    let placed = submit::retry(connection.as_ref(), &journal, &RULES, &entry, NOW + 3_000)
-        .unwrap()
-        .placed;
+    let placed = submit::retry(
+        connection.as_ref(),
+        &journal,
+        &RULES,
+        &entry,
+        Duration::from_secs(3),
+        &FixedClock(NOW),
+    )
+    .unwrap()
+    .placed;
     assert_eq!(placed.product.as_str(), "BTC-USD");
     assert_eq!(fake.posts_to_create(), 1, "found, not doubled");
 
@@ -298,6 +332,7 @@ fn retrying_looks_first_and_reuses_the_same_client_id() {
         client_id: ClientOrderId::new("retry-2"),
         draft: limit_buy(),
         created_ms: NOW,
+        expires_ms: None,
     };
     journal.record(&entry).unwrap();
     submit::retry(
@@ -305,7 +340,8 @@ fn retrying_looks_first_and_reuses_the_same_client_id() {
         &journal,
         &RULES,
         &entry,
-        NOW + SETTLE_MS + 1,
+        SETTLE,
+        &FixedClock(NOW),
     )
     .unwrap();
     assert_eq!(fake.posts_to_create(), 1);
@@ -327,14 +363,22 @@ fn a_broker_without_id_idempotency_is_not_resent_until_the_lookup_settles() {
         client_id: ClientOrderId::new("careful"),
         draft: limit_buy(),
         created_ms: NOW,
+        expires_ms: None,
     };
     journal.record(&entry).unwrap();
     let rules = ClientIdRules {
         max_len: 128,
         idempotent: false,
     };
-    let error =
-        submit::retry(connection.as_ref(), &journal, &rules, &entry, NOW + 1_000).unwrap_err();
+    let error = submit::retry(
+        connection.as_ref(),
+        &journal,
+        &rules,
+        &entry,
+        Duration::from_secs(1),
+        &FixedClock(NOW),
+    )
+    .unwrap_err();
     assert_eq!(error.kind, ErrorKind::OutcomeUnknown);
     assert_eq!(fake.posts_to_create(), 0);
 }
@@ -661,8 +705,14 @@ fn an_answer_that_cannot_be_read_never_says_not_sent_and_keeps_the_record() {
     fake.with_state(|s| s.garble_create_reply = true);
     let client_id = new_client_order_id(&RULES).unwrap();
 
-    let error =
-        submit::submit(connection.as_ref(), &journal, &limit_buy(), &client_id, NOW).unwrap_err();
+    let error = submit::submit(
+        connection.as_ref(),
+        &journal,
+        &limit_buy(),
+        &client_id,
+        &FixedClock(NOW),
+    )
+    .unwrap_err();
     assert_eq!(error.kind, ErrorKind::OutcomeUnknown, "{error:?}");
     assert_eq!(fake.with_state(|s| s.orders.len()), 1, "it was created");
     assert_eq!(
@@ -674,7 +724,13 @@ fn an_answer_that_cannot_be_read_never_says_not_sent_and_keeps_the_record() {
         .unresolved(BrokerId::new("coinbase"))
         .unwrap()
         .remove(0);
-    let found = submit::reconcile(connection.as_ref(), &journal, &entry, NOW + 5_000).unwrap();
+    let found = submit::reconcile(
+        connection.as_ref(),
+        &journal,
+        &entry,
+        Duration::from_secs(5),
+    )
+    .unwrap();
     assert!(matches!(found, Reconciled::Placed(_)));
     assert_eq!(fake.posts_to_create(), 1);
 }
@@ -688,8 +744,14 @@ fn an_accepted_order_is_placed_even_if_the_journal_cannot_be_updated() {
     journal.fail_to_resolve.store(true, Ordering::SeqCst);
     let client_id = new_client_order_id(&RULES).unwrap();
 
-    let submitted =
-        submit::submit(connection.as_ref(), &journal, &limit_buy(), &client_id, NOW).unwrap();
+    let submitted = submit::submit(
+        connection.as_ref(),
+        &journal,
+        &limit_buy(),
+        &client_id,
+        &FixedClock(NOW),
+    )
+    .unwrap();
     assert_eq!(submitted.placed.order_id.as_str(), "order-1");
     assert!(
         submitted.unsettled.is_some(),
@@ -706,14 +768,26 @@ fn an_accepted_order_is_placed_even_if_the_journal_cannot_be_updated() {
         .unresolved(BrokerId::new("coinbase"))
         .unwrap()
         .remove(0);
-    let found = submit::reconcile(connection.as_ref(), &journal, &entry, NOW + 5_000).unwrap();
+    let found = submit::reconcile(
+        connection.as_ref(),
+        &journal,
+        &entry,
+        Duration::from_secs(5),
+    )
+    .unwrap();
     assert!(
         matches!(found, Reconciled::PlacedUnsettled(_, _)),
         "{found:?}"
     );
     // And closed once the journal works again, with nothing sent.
     journal.fail_to_resolve.store(false, Ordering::SeqCst);
-    let found = submit::reconcile(connection.as_ref(), &journal, &entry, NOW + 6_000).unwrap();
+    let found = submit::reconcile(
+        connection.as_ref(),
+        &journal,
+        &entry,
+        Duration::from_secs(6),
+    )
+    .unwrap();
     assert!(matches!(found, Reconciled::Placed(_)));
     assert!(
         journal

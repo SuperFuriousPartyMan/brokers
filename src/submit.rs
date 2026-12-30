@@ -2,12 +2,17 @@
 //!
 //! The rules, in order:
 //!
-//! 1. The order is written to the [`PendingJournal`] **before** it is sent. If it cannot be
+//! 1. Everything that has to be read is read first ([`Connection::prepare`]). Then the order is
+//!    written to the [`PendingJournal`] with the time it ends, **before** it is sent. If it cannot be
 //!    recorded it is not sent.
 //! 2. It is sent exactly once. A write that did not finish ends as `OutcomeUnknown` and the journal
 //!    entry stays.
 //! 3. Only a lookup by [`ClientOrderId`] resolves an unknown outcome ([`reconcile`]). "Not found"
-//!    is believed only after the broker has had [`SETTLE_MS`] to list it.
+//!    is believed only once the order cannot appear any more: [`EXPIRED_MARGIN_MS`] past the end the
+//!    order itself carries, on the venue's clock, or where it carries none after [`SETTLE_MS`] of
+//!    waiting. Setting this computer's clock changes neither. (The record's own date is by that
+//!    clock, and a lookup that has to search by time starts from it: an adapter allows for one that
+//!    was wrong.)
 //! 4. Sending again is an explicit act ([`retry`]), uses the **same** client order id, and looks
 //!    first.
 //! 5. A submission belongs to the **account** of the session that made it. Only a session on that
@@ -19,7 +24,9 @@
 //!    journal* never takes that back: the order is returned as placed, with the failure alongside
 //!    ([`Submitted::unsettled`]), and the entry stays until a lookup can settle it.
 
-use crate::adapter::{ClientIdRules, Connection};
+use std::time::Duration;
+
+use crate::adapter::{ClientIdRules, Clock, Connection, Prepared};
 use crate::error::{BrokerError, ErrorKind, Result};
 use crate::model::orders::PlacedOrder;
 use crate::model::pending::{JournalError, PendingJournal, PendingSubmission, SubmissionOutcome};
@@ -27,8 +34,12 @@ use crate::model::types::{AccountId, ClientOrderId, LiveOrder, OrderDraft};
 
 /// How long a broker is given to list an order it accepted before "not listed" is believed.
 pub const SETTLE_MS: i64 = 120_000;
+/// The same, as [`reconcile`] is told how long it has been.
+pub const SETTLE: Duration = Duration::from_millis(SETTLE_MS as u64);
 /// How far before the submission a lookup starts, to allow for clock differences.
 const LOOKBACK_MS: i64 = 60_000;
+/// How long after an order's own end the venue is given to list it.
+pub const EXPIRED_MARGIN_MS: i64 = 60_000;
 
 fn journal_failure(error: impl std::fmt::Display) -> BrokerError {
     BrokerError::new(
@@ -108,25 +119,57 @@ pub fn submit(
     journal: &dyn PendingJournal,
     draft: &OrderDraft,
     client_id: &ClientOrderId,
-    now_ms: i64,
+    clock: &dyn Clock,
 ) -> Result<Submitted> {
-    let entry = PendingSubmission {
-        broker: connection.broker(),
-        account: session_account(connection)?,
-        client_id: client_id.clone(),
-        draft: draft.clone(),
-        created_ms: now_ms,
-    };
-    journal.record(&entry).map_err(journal_failure)?;
-    send(connection, journal, &entry)
+    let account = session_account(connection)?;
+    send(connection, journal, draft, client_id, account, clock)
 }
 
+/// An error from before anything was sent. Whatever its kind, it is never an unknown outcome.
+pub(crate) fn nothing_sent(error: BrokerError) -> BrokerError {
+    match error.kind {
+        ErrorKind::Invalid
+        | ErrorKind::Unsupported
+        | ErrorKind::Rejected
+        | ErrorKind::Auth
+        | ErrorKind::Permission => error,
+        _ => BrokerError {
+            kind: ErrorKind::Invalid,
+            user_text: format!(
+                "{}. Nothing was sent.",
+                error.user_text.trim_end_matches('.')
+            ),
+            ..error
+        },
+    }
+}
+
+/// Everything that takes time comes first; then the order's time starts, the record is written with
+/// it, and the order goes out carrying it. A failure before the record leaves an older record of the
+/// same order as it was.
 fn send(
     connection: &dyn Connection,
     journal: &dyn PendingJournal,
-    entry: &PendingSubmission,
+    draft: &OrderDraft,
+    client_id: &ClientOrderId,
+    account: AccountId,
+    clock: &dyn Clock,
 ) -> Result<Submitted> {
-    match connection.place(&entry.draft, &entry.client_id) {
+    let prepared = connection.prepare(draft).map_err(nothing_sent)?;
+    let prepared = Prepared {
+        expires_ms: connection.order_deadline_ms(),
+        ..prepared
+    };
+    let entry = PendingSubmission {
+        broker: connection.broker(),
+        account,
+        client_id: client_id.clone(),
+        draft: draft.clone(),
+        created_ms: clock.now_ms(),
+        expires_ms: prepared.expires_ms,
+    };
+    journal.record(&entry).map_err(journal_failure)?;
+    match connection.place_prepared(draft, client_id, &prepared) {
         Ok(placed) => {
             // The broker has the order. Whatever happens to the journal, it is live.
             let unsettled = journal
@@ -168,14 +211,55 @@ fn send(
     }
 }
 
+/// Whether an order that is not listed can still appear. Where the order carries the time it ends,
+/// that decides, on the venue's clock. Otherwise it is how long this program has waited
+/// (`waited`). This computer's clock has no say: setting it an hour ahead would call a live order
+/// never placed, and it would be sent again.
+fn has_had_its_time(
+    connection: &dyn Connection,
+    entry: &PendingSubmission,
+    waited: Duration,
+) -> bool {
+    match entry.expires_ms {
+        Some(expires) => connection
+            .venue_now_ms()
+            .is_some_and(|now| now >= expires.saturating_add(EXPIRED_MARGIN_MS)),
+        None => waited >= SETTLE,
+    }
+}
+
 /// Looks the order up by client id and settles the journal entry if the answer is final.
+/// `waited` is how long this program has known of the entry since it was last sent, measured with
+/// [`Clock::uptime_ms`].
+///
+/// ```
+/// # use degenview_brokers::{Connection, submit};
+/// # use degenview_brokers::model::pending::{PendingJournal, PendingSubmission};
+/// # fn f(to: &dyn Connection, journal: &dyn PendingJournal, entry: &PendingSubmission) {
+/// let found = submit::reconcile(to, journal, entry, std::time::Duration::from_secs(5));
+/// # }
+/// ```
+///
+/// It is a length and not a time: a caller that still gives the time now would have every order
+/// that is not listed yet called never placed.
+///
+/// ```compile_fail
+/// # use degenview_brokers::{Connection, submit};
+/// # use degenview_brokers::model::pending::{PendingJournal, PendingSubmission};
+/// # fn f(to: &dyn Connection, journal: &dyn PendingJournal, entry: &PendingSubmission) {
+/// let now_ms: i64 = 1_700_000_000_000;
+/// let found = submit::reconcile(to, journal, entry, now_ms);
+/// # }
+/// ```
 pub fn reconcile(
     connection: &dyn Connection,
     journal: &dyn PendingJournal,
     entry: &PendingSubmission,
-    now_ms: i64,
+    waited: Duration,
 ) -> Result<Reconciled> {
     own_account(connection, entry)?;
+    // Judged before the lookup: one that began too early does not count, however long it took.
+    let is_over = has_had_its_time(connection, entry, waited);
     let since = entry.created_ms.saturating_sub(LOOKBACK_MS);
     match connection.find_pending(entry, since)? {
         Some(order) => {
@@ -190,7 +274,7 @@ pub fn reconcile(
                 Err(error) => Ok(Reconciled::PlacedUnsettled(Box::new(order), error)),
             }
         }
-        None if now_ms.saturating_sub(entry.created_ms) >= SETTLE_MS => {
+        None if is_over => {
             journal
                 .resolve(
                     entry.broker,
@@ -219,10 +303,11 @@ pub fn retry(
     journal: &dyn PendingJournal,
     rules: &ClientIdRules,
     entry: &PendingSubmission,
-    now_ms: i64,
+    waited: Duration,
+    clock: &dyn Clock,
 ) -> Result<Submitted> {
-    own_account(connection, entry)?;
-    match reconcile(connection, journal, entry, now_ms)? {
+    let account = own_account(connection, entry)?;
+    match reconcile(connection, journal, entry, waited)? {
         Reconciled::Placed(order) => {
             return Ok(Submitted {
                 placed: placed_from(&order),
@@ -243,12 +328,14 @@ pub fn retry(
         }
         Reconciled::NotListedYet | Reconciled::NotPlaced => {}
     }
-    // The lookup settled the entry as not placed; record it again for the new attempt, dated now:
-    // a lost reply to this one is judged by when it was sent, not by when the first one was.
-    let entry = PendingSubmission {
-        created_ms: now_ms,
-        ..entry.clone()
-    };
-    journal.record(&entry).map_err(journal_failure)?;
-    send(connection, journal, &entry)
+    // Recorded again for the new attempt, dated anew: a lost reply to this one is judged by when it
+    // was sent, not by when the first one was.
+    send(
+        connection,
+        journal,
+        &entry.draft,
+        &entry.client_id,
+        account,
+        clock,
+    )
 }

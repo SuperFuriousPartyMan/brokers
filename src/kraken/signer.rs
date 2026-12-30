@@ -338,7 +338,7 @@ mod tests {
             last = next;
         }
         // A clock that jumps back (a manual step, an NTP correction) does not lower it.
-        clock.advance(-3_600_000);
+        clock.set_ahead(-3_600_000);
         assert!(signer.next_nonce() > last);
         // A measured offset moves it forward with the clock, and only forward.
         let signer = KrakenSigner::new("k", DOC_KEY, Arc::new(SystemClock)).unwrap();
