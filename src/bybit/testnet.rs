@@ -386,6 +386,7 @@ fn order_checks(
             post_only: true,
         },
         approved: Default::default(),
+        reduce_only: false,
     };
     let client_id = ClientOrderId::new(format!("dv-testnet-{}", now_ms()));
     report.step("a preview", || {

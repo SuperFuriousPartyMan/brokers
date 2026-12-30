@@ -137,6 +137,7 @@ pub fn order_params(
         ("side", side_text(draft.side).to_owned()),
     ];
     match &draft.kind {
+        OrderKind::Trigger { .. } => return Err(OrderDraft::needs_a_position()),
         OrderKind::Market { size } => {
             params.push(("type", "MARKET".to_owned()));
             match (draft.side, size) {
@@ -264,6 +265,7 @@ pub fn live_order(dto: &OrderDto) -> Option<LiveOrder> {
             .into_iter()
             .find(|ms| *ms > 0),
         reason: None,
+        acts_on: Default::default(),
         stop_triggered: false,
     })
 }
@@ -308,6 +310,7 @@ pub fn fill_from(dto: &FillDto, base: Option<&str>, quote: Option<&str>) -> Opti
             Liquidity::Taker
         }),
         time_ms: parse_ms(&dto.time),
+        cause: Default::default(),
     })
 }
 
@@ -381,6 +384,7 @@ mod tests {
             side,
             kind,
             approved: Default::default(),
+            reduce_only: false,
         }
     }
 

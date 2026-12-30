@@ -90,6 +90,7 @@ fn draft() -> OrderDraft {
             post_only: false,
         },
         approved: Default::default(),
+        reduce_only: false,
     }
 }
 

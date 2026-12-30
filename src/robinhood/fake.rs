@@ -533,6 +533,7 @@ impl crate::testing::conformance::Exchange for RobinhoodExchange {
                 post_only: false,
             },
             approved: Default::default(),
+            reduce_only: false,
         }
     }
 

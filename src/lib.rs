@@ -77,8 +77,11 @@ pub use adapter::{
     SystemClock,
 };
 pub use error::{BrokerError, ErrorKind, Result};
-pub use model::capabilities::{Capabilities, Tradability};
-pub use model::position::{MarginMode, MarginSummary, Position, PositionSide};
+pub use model::capabilities::{Capabilities, MarginCaps, Tradability};
+pub use model::position::{
+    Closes, LeverageChange, MarginMode, MarginSummary, MarginTerms, MarketMargin, Position,
+    PositionPreview, PositionSide,
+};
 pub use model::types::*;
 pub use model::validate;
 pub use net::{Direct, Network, Proxy, ProxyCredentials, ProxyProtocol, Route};

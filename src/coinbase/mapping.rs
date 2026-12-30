@@ -33,6 +33,7 @@ pub fn order_configuration(draft: &OrderDraft) -> Result<Value> {
         BrokerError::unsupported(format!("{what} is not available for Coinbase orders."))
     };
     Ok(match &draft.kind {
+        OrderKind::Trigger { .. } => return Err(OrderDraft::needs_a_position()),
         OrderKind::Market { size } => match size {
             OrderSize::Base(size) => json!({"market_market_ioc": {"base_size": size.to_string()}}),
             OrderSize::Quote(size) => {
@@ -250,6 +251,7 @@ pub fn order_from(dto: &OrderDto) -> Option<LiveOrder> {
             .and_then(parse_rfc3339_ms)
             .or_else(|| parse_rfc3339_ms(&dto.created_time)),
         reason,
+        acts_on: Default::default(),
         stop_triggered: dto.trigger_status == "STOP_TRIGGERED",
     })
 }
@@ -309,6 +311,7 @@ pub fn order_from_user(value: &Value, now_ms: i64) -> Option<LiveOrder> {
         created_ms: parse_rfc3339_ms(text("creation_time")),
         updated_ms: Some(now_ms),
         reason,
+        acts_on: Default::default(),
         stop_triggered: text("trigger_status") == "STOP_TRIGGERED",
     })
 }
@@ -341,6 +344,7 @@ pub fn fill_from(dto: &FillDto) -> Option<LiveFill> {
             _ => None,
         },
         time_ms: parse_rfc3339_ms(&dto.trade_time)?,
+        cause: Default::default(),
     })
 }
 
@@ -458,6 +462,7 @@ mod tests {
                 post_only,
             },
             approved: Default::default(),
+            reduce_only: false,
         }
     }
 
@@ -492,6 +497,7 @@ mod tests {
             side: Side::Sell,
             kind: OrderKind::Market { size },
             approved: Default::default(),
+            reduce_only: false,
         };
         assert_eq!(
             order_configuration(&market(OrderSize::Quote(d("25.00")))).unwrap(),
@@ -512,6 +518,7 @@ mod tests {
                 tif: TimeInForce::GoodTilCancelled,
             },
             approved: Default::default(),
+            reduce_only: false,
         };
         assert_eq!(
             order_configuration(&stop).unwrap(),

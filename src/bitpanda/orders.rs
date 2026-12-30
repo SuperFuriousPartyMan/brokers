@@ -107,6 +107,7 @@ impl BitpandaConnection {
         let mut warnings = vec![ESTIMATE_NOTE.to_owned()];
 
         let (size, value, average) = match draft.kind {
+            OrderKind::Trigger { .. } => return Err(OrderDraft::needs_a_position()),
             OrderKind::Market { size } => {
                 let levels = match draft.side {
                     Side::Buy => &book.asks,
@@ -205,6 +206,7 @@ impl BitpandaConnection {
             problems,
             warnings,
             worst_price: None,
+            position: None,
         })
     }
 

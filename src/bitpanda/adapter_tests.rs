@@ -41,6 +41,7 @@ fn limit(side: Side, size: &str, price: &str) -> OrderDraft {
             post_only: false,
         },
         approved: Default::default(),
+        reduce_only: false,
     }
 }
 
@@ -52,6 +53,7 @@ fn spend(amount: &str) -> OrderDraft {
             size: OrderSize::Quote(d(amount)),
         },
         approved: Default::default(),
+        reduce_only: false,
     }
 }
 
@@ -140,6 +142,7 @@ fn a_preview_refuses_what_would_be_refused() {
             tif: TimeInForce::GoodTilCancelled,
         },
         approved: Default::default(),
+        reduce_only: false,
     };
     for draft in [
         limit(Side::Buy, "1", "50000"),

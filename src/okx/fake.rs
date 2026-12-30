@@ -2791,6 +2791,7 @@ impl crate::testing::conformance::Exchange for OkxExchange {
                 post_only: false,
             },
             approved: Default::default(),
+            reduce_only: false,
         }
     }
 

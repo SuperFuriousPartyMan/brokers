@@ -39,6 +39,7 @@ fn main() {
             post_only: false,
         },
         approved: Default::default(),
+        reduce_only: false,
     };
     println!("preview: {:?}", connection.preview(&draft));
     let placed = connection.place(&draft, &ClientOrderId::new("sandbox-check-1"));

@@ -155,6 +155,7 @@ pub fn order_from(order: &OrderDto) -> Option<LiveOrder> {
         created_ms: order.created_at.as_deref().and_then(time_ms),
         updated_ms: order.updated_at.as_deref().and_then(time_ms),
         reason: None,
+        acts_on: Default::default(),
         stop_triggered: stop_price.is_some() && filled_size > Decimal::ZERO,
     })
 }
@@ -176,6 +177,7 @@ pub fn order_body(draft: &OrderDraft, client_id: &ClientOrderId, fee_tiers: bool
     let amount = |value: Decimal| Value::String(value.normalize().to_string());
     let mut config = Map::new();
     let kind = match &draft.kind {
+        OrderKind::Trigger { .. } => return Err(OrderDraft::needs_a_position()),
         OrderKind::Market {
             size: OrderSize::Base(size),
         } => {
@@ -255,6 +257,7 @@ mod tests {
             side,
             kind,
             approved: Default::default(),
+            reduce_only: false,
         }
     }
 

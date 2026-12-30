@@ -792,6 +792,7 @@ impl crate::testing::conformance::Exchange for BinanceExchange {
                 post_only: false,
             },
             approved: Default::default(),
+            reduce_only: false,
         }
     }
 

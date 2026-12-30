@@ -1084,6 +1084,7 @@ impl crate::testing::conformance::Exchange for KrakenExchange {
                 post_only: false,
             },
             approved: Default::default(),
+            reduce_only: false,
         }
     }
 

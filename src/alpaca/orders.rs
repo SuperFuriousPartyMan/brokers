@@ -648,6 +648,7 @@ impl AlpacaConnection {
                         post_only: false,
                     },
                     approved: Default::default(),
+                    reduce_only: false,
                 },
                 bid,
                 ask,

@@ -44,6 +44,7 @@ fn limit_buy() -> OrderDraft {
             post_only: false,
         },
         approved: Default::default(),
+        reduce_only: false,
     }
 }
 
@@ -676,6 +677,7 @@ fn market_orders_by_quote_and_stop_limits_serialise_as_documented() {
             size: OrderSize::Quote(d("25.00")),
         },
         approved: Default::default(),
+        reduce_only: false,
     };
     connection.place(&market, &ClientOrderId::new("m")).unwrap();
     let body: serde_json::Value = serde_json::from_str(

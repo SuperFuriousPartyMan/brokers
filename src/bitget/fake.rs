@@ -834,6 +834,7 @@ impl crate::testing::conformance::Exchange for BitgetExchange {
                 post_only: false,
             },
             approved: Default::default(),
+            reduce_only: false,
         }
     }
 

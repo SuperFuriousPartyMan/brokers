@@ -26,7 +26,7 @@ use crate::model::orders::{
     HistoryFilter, OrderChange, OrderFingerprint, OrderPreview, Page, PlacedOrder,
 };
 use crate::model::pending::{PendingJournal, PendingSubmission, new_client_order_id};
-use crate::model::position::{MarginSummary, Position};
+use crate::model::position::{LeverageChange, MarginSummary, MarketMargin, Position};
 use crate::model::quotes::QuoteBoard;
 use crate::model::reducer::{Book, Notice, NoticeKind, OrderView, Source};
 use crate::model::types::{
@@ -383,6 +383,8 @@ enum Command {
     ),
     History(HistoryFilter, Option<String>, Reply<Page<LiveOrder>>),
     Fills(FillFilter, Option<String>, Reply<Page<LiveFill>>),
+    MarketMargin(ProductId, Reply<MarketMargin>),
+    SetLeverage(ProductId, LeverageChange, AccountId, Reply<MarketMargin>),
     Quote(ProductId, Reply<Quote>),
     Product(ProductId, Reply<ProductSpec>),
     Refresh,
@@ -515,6 +517,25 @@ impl BrokerRuntime {
     /// trades in another.
     pub fn preview(&self, draft: OrderDraft, account: AccountId) -> Pending<OrderPreview> {
         self.ask(|reply| Command::Preview(draft, account, reply))
+    }
+
+    /// The leverage and margin mode in force in one market, and what it allows, read now.
+    pub fn market_margin(&self, product: ProductId) -> Pending<MarketMargin> {
+        self.ask(|reply| Command::MarketMargin(product, reply))
+    }
+
+    /// Changes a market's leverage or margin mode, **for `account`** and only from what the user
+    /// saw in force. It applies to the open position too, so it has its own confirmation and never
+    /// goes along with an order. The answer is what is in force afterwards, read from the broker. If
+    /// the broker's answer was lost, the setting itself says whether the change was made; when it was
+    /// not (yet), the answer is an `OutcomeUnknown` error. It is never sent twice.
+    pub fn set_leverage(
+        &self,
+        product: ProductId,
+        change: LeverageChange,
+        account: AccountId,
+    ) -> Pending<MarketMargin> {
+        self.ask(|reply| Command::SetLeverage(product, change, account, reply))
     }
 
     pub fn cancel(&self, orders: Vec<OrderId>) -> Pending<Vec<CancelResult>> {
@@ -729,6 +750,10 @@ struct Worker {
     fills_due_ms: Option<i64>,
     /// When positions were last asked for, answered or not.
     positions_tried_ms: i64,
+    /// When positions are to be read because something changed them.
+    holdings_due_ms: Option<i64>,
+    /// Until when the venue wants not to be asked for positions, by the uptime.
+    holdings_blocked_until: Option<i64>,
     dirty: bool,
 }
 
@@ -790,6 +815,8 @@ impl Worker {
             balances_due_ms: None,
             fills_due_ms: None,
             positions_tried_ms: 0,
+            holdings_due_ms: None,
+            holdings_blocked_until: None,
             dirty: true,
         }
     }
@@ -897,7 +924,11 @@ impl Worker {
         self.last_reconcile_ms = 0;
         self.positions_tried_ms = 0;
         self.next_connect_ms = now;
-        for due in [&mut self.balances_due_ms, &mut self.fills_due_ms] {
+        for due in [
+            &mut self.holdings_due_ms,
+            &mut self.balances_due_ms,
+            &mut self.fills_due_ms,
+        ] {
             *due = due.map(|_| now);
         }
         for refetch in &mut self.refetch {
@@ -932,6 +963,12 @@ impl Worker {
 
         self.process_refetches(now);
         self.poll_positions(now);
+        if self.holdings_due_ms.is_some_and(|due| now >= due) && self.may_ask_for_holdings() {
+            self.holdings_due_ms = None;
+            if let Some(connection) = self.connection.clone() {
+                self.read_holdings(connection.as_ref(), now);
+            }
+        }
         if self.balances_due_ms.is_some_and(|due| now >= due) {
             self.balances_due_ms = None;
             self.refresh_balances();
@@ -1072,9 +1109,7 @@ impl Worker {
         }
         let (notices, missing) = self.book.apply_open_listing(open);
         self.deliver(notices);
-        for fill in fills.into_iter().rev() {
-            self.book.apply_fill(fill);
-        }
+        self.apply_fills(fills);
         // Orders we thought open that the listing lacks: ask how they ended.
         for id in missing {
             self.fetch_order(&id);
@@ -1088,7 +1123,11 @@ impl Worker {
         }
         // Read on their own: a position that cannot be read must not hold back orders and fills.
         if self.broker.descriptor().positions {
-            self.read_holdings(connection.as_ref(), now);
+            if self.may_ask_for_holdings() {
+                self.read_holdings(connection.as_ref(), now);
+            } else {
+                self.holdings_changed(now);
+            }
         }
         if !self.stream_was_down {
             self.set_status(Status::Live);
@@ -1163,6 +1202,19 @@ impl Worker {
         self.dirty = true;
     }
 
+    /// Has positions read at `due`, where there are any.
+    fn holdings_changed(&mut self, due: i64) {
+        if self.broker.descriptor().positions {
+            self.holdings_due_ms.get_or_insert(due);
+        }
+    }
+
+    /// Whether the venue has not asked to be left alone, or that time is over.
+    fn may_ask_for_holdings(&self) -> bool {
+        let uptime = self.config.env.clock.uptime_ms();
+        self.holdings_blocked_until.is_none_or(|end| uptime >= end)
+    }
+
     /// Reads positions and margin again while they are on screen.
     fn poll_positions(&mut self, now: i64) {
         if !self.broker.descriptor().positions || !matches!(self.snapshot.status, Status::Live) {
@@ -1173,6 +1225,7 @@ impl Worker {
         if wanted == 0
             || now.saturating_sub(wanted) > POSITIONS_WANTED_MS
             || now.saturating_sub(self.positions_tried_ms) < every
+            || !self.may_ask_for_holdings()
         {
             return;
         }
@@ -1186,6 +1239,7 @@ impl Worker {
     /// is.
     fn read_holdings(&mut self, connection: &dyn Connection, now: i64) {
         self.positions_tried_ms = now;
+        self.holdings_blocked_until = None;
         match connection
             .positions()
             .and_then(|positions| Ok((positions, connection.margin()?)))
@@ -1196,7 +1250,8 @@ impl Worker {
                 // a short block becomes a longer one.
                 if let ErrorKind::RateLimited { retry_after_ms } = error.kind {
                     let wait = i64::try_from(retry_after_ms.unwrap_or(5_000)).unwrap_or(5_000);
-                    self.positions_tried_ms = now.saturating_add(wait);
+                    let uptime = self.config.env.clock.uptime_ms();
+                    self.holdings_blocked_until = Some(uptime.saturating_add(wait));
                 }
                 self.note_error(&error);
                 self.holdings_error = self.snapshot.last_error.clone();
@@ -1215,14 +1270,24 @@ impl Worker {
             },
             None,
         ) {
-            Ok(page) => {
-                for fill in page.items.into_iter().rev() {
-                    if self.book.apply_fill(fill) {
-                        self.dirty = true;
-                    }
-                }
-            }
+            Ok(page) => self.apply_fills(page.items),
             Err(error) => self.note_error(&error),
+        }
+    }
+
+    /// Takes a list of trades, newest first, and tells of the ones the exchange made by itself. The
+    /// first list describes the past, so nothing in it is news.
+    fn apply_fills(&mut self, fills: Vec<LiveFill>) {
+        let mut news = Vec::new();
+        for fill in fills.into_iter().rev() {
+            if self.book.apply_fill(fill.clone()) {
+                self.dirty = true;
+                news.push(fill);
+            }
+        }
+        let notices = self.book.note_forced(&news);
+        if self.synced_once {
+            self.deliver(notices);
         }
     }
 
@@ -1544,6 +1609,7 @@ impl Worker {
                     // Fills and balances change with these; the stream carries neither.
                     self.fills_due_ms.get_or_insert(now + 300);
                     self.balances_due_ms.get_or_insert(now + 300);
+                    self.holdings_changed(now + 300);
                 }
             }
             StreamEvent::Gap => {
@@ -1593,6 +1659,9 @@ impl Worker {
                 Command::Cancel(_, reply) => return self.answer(&reply, Err(read_only())),
                 Command::PreviewEdit(_, _, reply) => return self.answer(&reply, Err(read_only())),
                 Command::Amend(_, _, _, reply) => return self.answer(&reply, Err(read_only())),
+                Command::SetLeverage(_, _, _, reply) => {
+                    return self.answer(&reply, Err(read_only()));
+                }
                 other => return self.run_command(other),
             }
         }
@@ -1658,6 +1727,16 @@ impl Worker {
             }
             Command::Fills(filter, cursor, reply) => {
                 let result = self.with_connection(|c| c.fills(&filter, cursor.as_deref()));
+                self.answer(&reply, result);
+            }
+            Command::MarketMargin(product, reply) => {
+                let result = self.with_connection(|c| c.market_margin(&product));
+                self.answer(&reply, result);
+            }
+            Command::SetLeverage(product, change, account, reply) => {
+                let result = self
+                    .expect_account(&account)
+                    .and_then(|()| self.set_leverage(&product, &change));
                 self.answer(&reply, result);
             }
             Command::Quote(product, reply) => {
@@ -1763,6 +1842,7 @@ impl Worker {
                 }
                 self.fills_due_ms = Some(now + 500);
                 self.balances_due_ms = Some(now + 500);
+                self.holdings_changed(now + 500);
                 if let Some(error) = &submitted.unsettled {
                     // Live, and the user is told so; the record is closed on a later round.
                     self.note_error(&unsettled_record(error));
@@ -1784,6 +1864,46 @@ impl Worker {
         };
         self.dirty = true;
         result
+    }
+
+    fn set_leverage(
+        &mut self,
+        product: &ProductId,
+        change: &LeverageChange,
+    ) -> Result<MarketMargin> {
+        if !self.snapshot.is_live() {
+            return Err(Self::not_connected());
+        }
+        let before = self.with_connection(|c| c.market_margin(product))?;
+        if let Some(problem) = before.problem_with(change) {
+            return Err(BrokerError::invalid(format!("{problem} Nothing was sent.")));
+        }
+        let sent = self.with_connection(|c| c.set_leverage(product, &change.to));
+        let lost = match sent {
+            Ok(()) => None,
+            Err(error) if error.kind == ErrorKind::OutcomeUnknown => Some(error),
+            Err(error) => return Err(error),
+        };
+        // The position's margin and liquidation price follow it.
+        self.holdings_due_ms = Some(self.now());
+        let after = self.with_connection(|c| c.market_margin(product));
+        match (after, lost) {
+            (Ok(now), None) => Ok(now),
+            // It was made; only reading it back failed.
+            (Err(_), None) => Ok(MarketMargin {
+                terms: change.to,
+                ..before
+            }),
+            (Ok(now), Some(_)) if now.terms == change.to => Ok(now),
+            (Err(_), Some(error)) => Err(BrokerError {
+                user_text: "The answer to the change of leverage was lost, and the leverage could not be read afterwards: it may or may not have changed. It was not sent again. Look at it before you order here.".to_owned(),
+                ..error
+            }),
+            (_, Some(error)) => Err(BrokerError {
+                user_text: "The answer to the change of leverage was lost, and it is not in force (yet). It was not sent again. Look at the leverage again in a minute, before you order here.".to_owned(),
+                ..error
+            }),
+        }
     }
 
     fn retry(&mut self, client_id: &ClientOrderId) -> Result<PlacedOrder> {
@@ -1953,6 +2073,7 @@ mod tests {
             created_ms: Some(0),
             updated_ms: None,
             reason: None,
+            acts_on: Default::default(),
             stop_triggered: false,
         }
     }

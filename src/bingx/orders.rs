@@ -83,7 +83,9 @@ pub(super) fn estimate(
     };
     // Who pays which rate depends on whether the order takes from the book or rests on it.
     let takes = match &draft.kind {
-        OrderKind::Market { .. } | OrderKind::StopLimit { .. } => Some(true),
+        OrderKind::Market { .. } | OrderKind::StopLimit { .. } | OrderKind::Trigger { .. } => {
+            Some(true)
+        }
         OrderKind::Limit {
             tif,
             post_only,
@@ -166,6 +168,7 @@ impl BingxConnection {
             problems: Vec::new(),
             warnings: Vec::new(),
             worst_price: None,
+            position: None,
         })
     }
 
@@ -567,6 +570,7 @@ mod tests {
                 post_only,
             },
             approved: Default::default(),
+            reduce_only: false,
         }
     }
 
@@ -632,6 +636,7 @@ mod tests {
                 size: OrderSize::Quote(d("250")),
             },
             approved: Default::default(),
+            reduce_only: false,
         };
         let figures = estimate(&draft, Some(d("99")), Some(d("100")), Some(&RATES));
         assert_eq!(figures.quote, Some(d("250")));

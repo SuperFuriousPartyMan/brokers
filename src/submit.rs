@@ -20,18 +20,29 @@
 //!    account looks it up, settles it or sends it again; a session on another account (a different
 //!    portfolio or sub-account, say) refuses, because the same client order id means nothing there and a
 //!    "not found" would be a lie that deletes the only record of a live order.
-//! 6. "Not sent" is said only when nothing left the machine: the order could not be recorded, or
+//! 6. An order that is about a position (reduce only, or approved for what it does to one) is sent
+//!    only if it would still do that, and one that opens or increases a position only at the leverage
+//!    and margin mode that were approved. Both are read once more, the position last. One that would
+//!    trade at once and only make a position smaller is not sent unless it is reduce only.
+//! 7. "Not sent" is said only when nothing left the machine: the order could not be recorded, or
 //!    the broker clearly refused it. Once the broker has accepted an order, failing to *update the
 //!    journal* never takes that back: the order is returned as placed, with the failure alongside
 //!    ([`Submitted::unsettled`]), and the entry stays until a lookup can settle it.
 
 use std::time::Duration;
 
+use rust_decimal::Decimal;
+
 use crate::adapter::{ClientIdRules, Clock, Connection, Prepared};
 use crate::error::{BrokerError, ErrorKind, Result};
 use crate::model::orders::PlacedOrder;
 use crate::model::pending::{JournalError, PendingJournal, PendingSubmission, SubmissionOutcome};
-use crate::model::types::{AccountId, ClientOrderId, LiveOrder, OrderDraft};
+use crate::model::position::{
+    NOT_REDUCE_ONLY, effect_of, lacks_reduce_only, position_of, reduce_problem,
+};
+use crate::model::types::{
+    AccountId, AccountKind, ClientOrderId, LiveOrder, OrderDraft, PositionEffect,
+};
 
 /// How long a broker is given to list an order it accepted before "not listed" is believed.
 pub const SETTLE_MS: i64 = 120_000;
@@ -114,6 +125,102 @@ fn placed_from(order: &LiveOrder) -> PlacedOrder {
     }
 }
 
+/// Whether the user approved an order that takes on risk: then the leverage counts too.
+fn opens(draft: &OrderDraft) -> bool {
+    !draft.reduce_only
+        && matches!(
+            draft.approved.effect,
+            Some(PositionEffect::Opens | PositionEffect::Increases | PositionEffect::Flips)
+        )
+}
+
+/// What an order is about could not be read, so it was not sent.
+fn unread(what: &str, error: BrokerError) -> BrokerError {
+    if matches!(error.kind, ErrorKind::Auth | ErrorKind::Permission) {
+        return error;
+    }
+    BrokerError {
+        kind: ErrorKind::Invalid,
+        user_text: format!(
+            "The {what} could not be read again ({}), so the order was not sent.",
+            error.user_text.trim_end_matches('.')
+        ),
+        ..error
+    }
+}
+
+/// Reads the leverage and the position an order is about and compares them with what the user was
+/// told, the position last. An error means that nothing was sent, a failure to read included: it is
+/// never an unknown outcome.
+fn still_does_what_was_approved(connection: &dyn Connection, draft: &OrderDraft) -> Result<()> {
+    if !draft.reduce_only && draft.approved.effect.is_none() && !trades_positions(connection) {
+        return Ok(());
+    }
+    let refuse = |text: String| Err(BrokerError::invalid(format!("{text} Nothing was sent.")));
+    let Some(size) = draft.base_size() else {
+        return refuse("An order on a position is sized in the asset itself.".to_owned());
+    };
+    if opens(draft) {
+        let Some(approved) = draft.approved.margin else {
+            return refuse(
+                "This order takes margin, and at what leverage was not said when it was checked. Check it again."
+                    .to_owned(),
+            );
+        };
+        let now = connection
+            .market_margin(&draft.product)
+            .map_err(|error| unread("leverage", error))?
+            .terms;
+        if now != approved {
+            return refuse(format!(
+                "The leverage changed since you checked this order: it was {approved} and is {now} now. Check it again."
+            ));
+        }
+    }
+    let open = connection
+        .positions_in(&draft.product)
+        .map_err(|error| unread("position", error))?;
+    let position = position_of(draft, &open);
+    if draft.reduce_only
+        && let Some(problem) = reduce_problem(position, draft.side, size)
+    {
+        return refuse(problem.to_string());
+    }
+    let effect = effect_of(position, draft.side, size);
+    let changed = |what: &str| {
+        refuse(format!(
+            "The position changed since you checked this order, which would now {what}. Check it again."
+        ))
+    };
+    if draft
+        .approved
+        .effect
+        .is_some_and(|approved| approved != effect)
+    {
+        return changed("do something else");
+    }
+    if lacks_reduce_only(draft, effect) {
+        return refuse(NOT_REDUCE_ONLY.to_owned());
+    }
+    // One that opens or increases a position opens all of its size whatever there is, and one that
+    // reduces opens nothing. What a flip opens is what the position leaves of it.
+    let held = position.map_or(Decimal::ZERO, |position| position.size);
+    if draft.approved.effect == Some(PositionEffect::Flips)
+        && draft.approved.held.is_none_or(|approved| held < approved)
+    {
+        return changed("open a larger one the other way");
+    }
+    Ok(())
+}
+
+/// Whether orders of this session are about positions.
+fn trades_positions(connection: &dyn Connection) -> bool {
+    let accounts = &connection.session().accounts;
+    accounts
+        .first()
+        .is_some_and(|account| account.kind == AccountKind::Derivatives)
+}
+
 /// Records, sends and settles one order. See the module rules.
 pub fn submit(
     connection: &dyn Connection,
@@ -157,6 +264,8 @@ fn send(
     clock: &dyn Clock,
 ) -> Result<Submitted> {
     let prepared = connection.prepare(draft).map_err(nothing_sent)?;
+    // The position last: whatever took time before this cannot have made the answer old.
+    still_does_what_was_approved(connection, draft)?;
     let prepared = Prepared {
         expires_ms: connection.order_deadline_ms(),
         ..prepared

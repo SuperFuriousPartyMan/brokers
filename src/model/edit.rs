@@ -126,6 +126,7 @@ pub(crate) mod tests {
             created_ms: Some(0),
             updated_ms: None,
             reason: None,
+            acts_on: Default::default(),
             stop_triggered: false,
         }
     }

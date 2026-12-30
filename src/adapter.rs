@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rust_decimal::Decimal;
 
-use crate::error::Result;
+use crate::error::{BrokerError, Result};
 use crate::model::capabilities::Capabilities;
 use crate::model::events::EventSink;
 use crate::model::orders::{
@@ -17,7 +17,7 @@ use crate::model::orders::{
     OrderPreview, Page, PlacedOrder,
 };
 use crate::model::pending::PendingSubmission;
-use crate::model::position::{MarginSummary, Position};
+use crate::model::position::{MarginSummary, MarginTerms, MarketMargin, Position};
 use crate::model::types::{
     AccountRef, Balance, BrokerId, ClientOrderId, LiveFill, LiveOrder, OrderDraft, OrderId,
     Permissions, ProductId, ProductSpec, Quote,
@@ -375,6 +375,10 @@ pub trait Broker: Send + Sync {
     fn connect(&self, credentials: &Credentials, env: &Env) -> Result<Box<dyn Connection>>;
 }
 
+fn no_leverage() -> BrokerError {
+    BrokerError::unsupported("Leverage cannot be read or changed here.")
+}
+
 /// One authenticated session with a broker.
 pub trait Connection: Send + Sync {
     fn broker(&self) -> BrokerId;
@@ -387,6 +391,28 @@ pub trait Connection: Send + Sync {
     /// Every open position, for a venue whose [`Descriptor::positions`] is set.
     fn positions(&self) -> Result<Vec<Position>> {
         Ok(Vec::new())
+    }
+
+    /// The open positions in one market, read now: what an order is checked against right before it
+    /// is sent. At most two, a long and a short, where the venue allows both.
+    fn positions_in(&self, product: &ProductId) -> Result<Vec<Position>> {
+        let mut positions = self.positions()?;
+        positions.retain(|position| &position.product == product);
+        Ok(positions)
+    }
+
+    /// The leverage and margin mode in force in one market, and what it allows.
+    fn market_margin(&self, product: &ProductId) -> Result<MarketMargin> {
+        let _ = product;
+        Err(no_leverage())
+    }
+
+    /// Changes a market's leverage or margin mode, for the open position too. **Sent once, never
+    /// retried.** The caller has checked the change against [`Connection::market_margin`]; a failure
+    /// to complete the exchange is `ErrorKind::OutcomeUnknown`, which reading that again settles.
+    fn set_leverage(&self, product: &ProductId, terms: &MarginTerms) -> Result<()> {
+        let _ = (product, terms);
+        Err(no_leverage())
     }
 
     /// The margin behind the positions, one entry for each settlement asset.

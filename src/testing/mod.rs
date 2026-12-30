@@ -4,6 +4,7 @@
 
 pub mod conformance;
 pub(crate) mod loopback;
+pub mod margin_conformance;
 pub mod mock;
 pub mod network;
 

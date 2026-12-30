@@ -64,6 +64,7 @@ for a permission that would allow it.
 | `bitget-demo` | **simulated**, `experimental` | Bitget demo trading (same feature): a Demo API key, secret key and passphrase |
 
 Details and what was verified: [docs/coinbase.md](docs/coinbase.md), [docs/binance.md](docs/binance.md), [docs/kraken.md](docs/kraken.md), [docs/okx.md](docs/okx.md), [docs/alpaca.md](docs/alpaca.md), [docs/bitvavo.md](docs/bitvavo.md), [docs/robinhood.md](docs/robinhood.md), [docs/bitpanda.md](docs/bitpanda.md), [docs/bybit.md](docs/bybit.md), [docs/bingx.md](docs/bingx.md), [docs/bitget.md](docs/bitget.md).
+Positions, leverage and reduce-only orders: [docs/margin-trading.md](docs/margin-trading.md).
 Adding a broker: [docs/adding-a-broker.md](docs/adding-a-broker.md).
 
 ## Example
@@ -98,6 +99,7 @@ println!("{:?}, can send orders: {}", snapshot.status, snapshot.can_send_orders(
 
 * An order is never rounded; a value off its increment comes back with a suggestion.
 * A write is sent once and never retried. Unfinished means `OutcomeUnknown`, and a 409 on a write counts as unfinished.
+* An order that is about a position is sent only if it would still do to it what the user was told, and one that trades at once and only makes a position smaller must be reduce only. Leverage never changes with an order.
 * An unconfirmed order belongs to the account that sent it; another account's records are held untouched.
 * Requests go only to the broker's own host, redirects are not followed, and no secret reaches an error.
 * Connections go through the `Network` the application supplies (`Env::with_network`). A proxy never changes the target host and TLS ends at the broker, so a proxy sees the host name and encrypted bytes only. Nothing reads `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY` on its own: the default is direct. The route is asked again for every request, and an open stream reconnects within about a second of a change.

@@ -75,7 +75,9 @@ pub(super) fn estimate(
     };
     // Who pays which rate depends on whether the order takes from the book or rests on it.
     let takes = match &draft.kind {
-        OrderKind::Market { .. } | OrderKind::StopLimit { .. } => Some(true),
+        OrderKind::Market { .. } | OrderKind::StopLimit { .. } | OrderKind::Trigger { .. } => {
+            Some(true)
+        }
         OrderKind::Limit {
             tif,
             post_only,
@@ -204,6 +206,7 @@ impl KrakenConnection {
             problems,
             warnings: Vec::new(),
             worst_price: None,
+            position: None,
         })
     }
 
@@ -627,6 +630,7 @@ impl KrakenConnection {
                         post_only: order.post_only,
                     },
                     approved: Default::default(),
+                    reduce_only: false,
                 };
                 let rates = self.rates_for(&order.product);
                 estimate(&draft, bid, ask, rates.as_ref())
@@ -741,6 +745,7 @@ mod estimate_tests {
                 post_only,
             },
             approved: Default::default(),
+            reduce_only: false,
         }
     }
 
@@ -819,6 +824,7 @@ mod estimate_tests {
                 size: OrderSize::Base(d("1")),
             },
             approved: Default::default(),
+            reduce_only: false,
         };
         let none = estimate(&market, None, None, Some(&rates()));
         assert_eq!(none.quote, None);
@@ -838,6 +844,7 @@ mod estimate_tests {
                 tif: TimeInForce::GoodTilCancelled,
             },
             approved: Default::default(),
+            reduce_only: false,
         };
         let figures = estimate(&stop, None, None, Some(&rates()));
         assert_eq!(figures.quote, Some(d("94")));

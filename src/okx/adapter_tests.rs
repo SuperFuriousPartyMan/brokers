@@ -35,6 +35,7 @@ fn limit(side: Side, size: &str, price: &str) -> OrderDraft {
             post_only: false,
         },
         approved: Default::default(),
+        reduce_only: false,
     }
 }
 
@@ -157,6 +158,7 @@ fn a_market_buy_is_sized_in_the_asset_traded() {
             size: OrderSize::Base(d("0.002")),
         },
         approved: Default::default(),
+        reduce_only: false,
     };
     let placed = connection.place(&draft, &client(2)).unwrap();
     let order = connection.order(&placed.order_id).unwrap();
@@ -180,6 +182,7 @@ fn a_market_order_sized_in_the_quote_asset_is_refused_before_anything_is_sent() 
             size: OrderSize::Quote(d("100")),
         },
         approved: Default::default(),
+        reduce_only: false,
     };
     assert!(connection.place(&draft, &client(3)).is_err());
     assert_eq!(exchange.rest.posts_to_create(), 0);
@@ -205,6 +208,7 @@ fn every_limit_flavour_goes_out_as_the_type_okx_names() {
                 post_only,
             },
             approved: Default::default(),
+            reduce_only: false,
         };
         let _ = connection.place(&draft, &client(4));
         exchange.rest.with_state(|s| {

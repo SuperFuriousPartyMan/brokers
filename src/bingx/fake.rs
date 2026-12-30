@@ -1170,6 +1170,7 @@ impl crate::testing::conformance::Exchange for BingxExchange {
                 post_only: false,
             },
             approved: Default::default(),
+            reduce_only: false,
         }
     }
 

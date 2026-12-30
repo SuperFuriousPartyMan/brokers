@@ -76,6 +76,7 @@ fn it_logs_in_subscribes_pings_and_reports_orders() {
             post_only: false,
         },
         approved: Default::default(),
+        reduce_only: false,
     };
     connection
         .place(&draft, &ClientOrderId::new("mine"))

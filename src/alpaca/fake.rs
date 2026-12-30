@@ -897,6 +897,7 @@ impl crate::testing::conformance::Exchange for AlpacaExchange {
                 post_only: false,
             },
             approved: Default::default(),
+            reduce_only: false,
         }
     }
 

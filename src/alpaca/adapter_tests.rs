@@ -43,6 +43,7 @@ fn limit(symbol: &str, side: Side, size: &str, price: &str, tif: TimeInForce) ->
             post_only: false,
         },
         approved: Default::default(),
+        reduce_only: false,
     }
 }
 
@@ -243,6 +244,7 @@ fn a_dollar_sized_market_buy_is_sent_as_a_notional_and_a_dollar_sell_is_never_se
             size: OrderSize::Quote(d("25.00")),
         },
         approved: Default::default(),
+        reduce_only: false,
     };
     place(connection.as_ref(), &buy, "m1");
     let body = rest(&exchange).with_state(|s| s.order_bodies[0].clone());
@@ -282,6 +284,7 @@ fn what_alpaca_cannot_do_is_refused_before_anything_is_sent() {
             tif: TimeInForce::GoodTilCancelled,
         },
         approved: Default::default(),
+        reduce_only: false,
     };
     assert!(connection.place(&stop, &ClientOrderId::new("b")).is_err());
     // An id that cannot be looked up again.
@@ -430,6 +433,7 @@ fn a_stop_limit_is_changed_with_its_stop_and_other_orders_are_not_edited() {
             tif: TimeInForce::GoodTilCancelled,
         },
         approved: Default::default(),
+        reduce_only: false,
     };
     let id = place(connection.as_ref(), &stop, "s1");
     let order = connection.order(&id).unwrap();
@@ -454,6 +458,7 @@ fn a_stop_limit_is_changed_with_its_stop_and_other_orders_are_not_edited() {
             size: OrderSize::Base(d("1")),
         },
         approved: Default::default(),
+        reduce_only: false,
     };
     let market_id = place(connection.as_ref(), &market, "s2");
     let any = OrderChange {

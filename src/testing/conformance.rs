@@ -58,7 +58,7 @@ impl Waker for CountingWaker {
 }
 
 #[derive(Default)]
-struct Notices(Mutex<Vec<Notice>>);
+pub(super) struct Notices(pub Mutex<Vec<Notice>>);
 
 impl NoticeSink for Notices {
     fn notice(&self, notice: Notice) {
@@ -67,7 +67,7 @@ impl NoticeSink for Notices {
 }
 
 impl Notices {
-    fn kinds(&self) -> Vec<NoticeKind> {
+    pub fn kinds(&self) -> Vec<NoticeKind> {
         self.0
             .lock()
             .expect("notices")
@@ -77,18 +77,18 @@ impl Notices {
     }
 }
 
-struct Fixture<'a> {
-    exchange: &'a dyn Exchange,
-    runtime: BrokerRuntime,
+pub(super) struct Fixture<'a> {
+    pub exchange: &'a dyn Exchange,
+    pub runtime: BrokerRuntime,
     journal: Arc<MemoryJournal>,
-    notices: Arc<Notices>,
+    pub notices: Arc<Notices>,
     waker: Arc<CountingWaker>,
     clock: Arc<ManualClock>,
 }
 
 const WAIT: Duration = Duration::from_secs(8);
 
-fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+pub(super) fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + WAIT;
     while Instant::now() < deadline {
         if ready() {
@@ -100,7 +100,7 @@ fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
 }
 
 impl<'a> Fixture<'a> {
-    fn start(exchange: &'a dyn Exchange) -> Self {
+    pub fn start(exchange: &'a dyn Exchange) -> Self {
         Self::start_with(exchange, Arc::new(MemoryJournal::new()))
     }
 
@@ -126,11 +126,11 @@ impl<'a> Fixture<'a> {
         }
     }
 
-    fn snapshot(&self) -> Arc<BrokerSnapshot> {
+    pub fn snapshot(&self) -> Arc<BrokerSnapshot> {
         self.runtime.snapshot()
     }
 
-    fn wait_live(&self) {
+    pub fn wait_live(&self) {
         wait_until("the runtime to go live", || self.snapshot().is_live());
     }
 
@@ -142,7 +142,7 @@ impl<'a> Fixture<'a> {
             .cloned()
     }
 
-    fn wait_order(
+    pub fn wait_order(
         &self,
         id: &str,
         what: &str,
@@ -165,7 +165,7 @@ impl<'a> Fixture<'a> {
     }
 
     /// The account the runtime trades in (empty until it has connected).
-    fn account(&self) -> crate::model::types::AccountId {
+    pub fn account(&self) -> crate::model::types::AccountId {
         self.snapshot()
             .account
             .as_ref()
@@ -273,7 +273,11 @@ fn connects_and_reads_the_account(exchange: &dyn Exchange) {
     f.wait_live();
     let snapshot = f.snapshot();
     assert!(snapshot.session.is_some());
-    assert!(!snapshot.balances.is_empty(), "balances are read");
+    // Where trades are made on margin there are no assets to list.
+    assert!(
+        !snapshot.balances.is_empty() || exchange.broker().descriptor().positions,
+        "balances are read"
+    );
     assert!(!snapshot.products.is_empty(), "the market list is read");
     assert!(
         snapshot

@@ -86,6 +86,7 @@ pub fn order_body(draft: &OrderDraft, client_id: Option<&str>, unified: bool) ->
     body.insert("isLeverage".into(), json!(0));
     body.insert("orderFilter".into(), json!("Order"));
     match &draft.kind {
+        OrderKind::Trigger { .. } => return Err(OrderDraft::needs_a_position()),
         OrderKind::Market { size } => {
             if !unified {
                 return Err(BrokerError::unsupported(
@@ -263,6 +264,7 @@ pub fn live_order(dto: &OrderDto) -> Option<LiveOrder> {
             .then_some(dto.reject_reason.as_str())
             .filter(|reason| is_reason(reason))
             .map(humanise),
+        acts_on: Default::default(),
         stop_triggered: false,
     })
 }
@@ -315,6 +317,7 @@ pub fn fill_from(dto: &ExecutionDto, base: Option<&str>, quote: Option<&str>) ->
             Liquidity::Taker
         }),
         time_ms: parse_ms(&dto.exec_time),
+        cause: Default::default(),
     })
 }
 
@@ -384,6 +387,7 @@ mod tests {
             side,
             kind,
             approved: Default::default(),
+            reduce_only: false,
         }
     }
 

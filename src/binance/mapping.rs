@@ -76,6 +76,7 @@ pub fn order_params(
         ("side", side_text(draft.side).to_owned()),
     ];
     match &draft.kind {
+        OrderKind::Trigger { .. } => return Err(OrderDraft::needs_a_position()),
         OrderKind::Market { size } => {
             params.push(("type", "MARKET".to_owned()));
             match size {
@@ -318,6 +319,7 @@ pub fn live_order(raw: &RawOrder) -> Option<LiveOrder> {
         created_ms: (raw.created_ms > 0).then_some(raw.created_ms),
         updated_ms: (raw.updated_ms > 0).then_some(raw.updated_ms),
         reason: (!raw.reason.is_empty() && raw.reason != "NONE").then(|| humanise(&raw.reason)),
+        acts_on: Default::default(),
         stop_triggered: kind == OrderType::StopLimit
             && (raw.working.unwrap_or(false) || filled_size > Decimal::ZERO),
     })
@@ -358,6 +360,7 @@ pub fn fill_from(dto: &TradeDto, base: Option<&str>, quote: Option<&str>) -> Opt
             Liquidity::Taker
         }),
         time_ms: dto.time,
+        cause: Default::default(),
     })
 }
 
@@ -510,6 +513,7 @@ mod tests {
             side,
             kind,
             approved: Default::default(),
+            reduce_only: false,
         }
     }
 

@@ -36,6 +36,7 @@ fn limit(side: Side, size: &str, price: &str) -> OrderDraft {
             post_only: false,
         },
         approved: Default::default(),
+        reduce_only: false,
     }
 }
 
@@ -47,6 +48,7 @@ fn market(side: Side, size: &str) -> OrderDraft {
             size: OrderSize::Base(d(size)),
         },
         approved: Default::default(),
+        reduce_only: false,
     }
 }
 

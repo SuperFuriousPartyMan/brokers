@@ -370,6 +370,7 @@ fn what_the_rest_calls_change_is_announced_on_the_stream_like_bingx_does() {
             post_only: false,
         },
         approved: Default::default(),
+        reduce_only: false,
     };
     let placed = connection
         .place(&draft, &ClientOrderId::new("announce_1"))
@@ -414,6 +415,7 @@ fn the_rest_fake_is_silent_on_the_stream_until_asked_to_announce() {
             post_only: false,
         },
         approved: Default::default(),
+        reduce_only: false,
     };
     connection
         .place(&draft, &ClientOrderId::new("quiet_1"))

@@ -237,6 +237,24 @@ pub fn validate_draft(
         ));
         return issues;
     }
+    if draft.reduce_only && !caps.allows_reduce_only() {
+        issues.push(Issue::new(
+            Field::Type,
+            IssueKind::Unsupported(
+                "An order here cannot be limited to reducing a position.".to_owned(),
+            ),
+        ));
+        return issues;
+    }
+    if matches!(draft.kind, OrderKind::Trigger { .. }) && !draft.reduce_only {
+        issues.push(Issue::new(
+            Field::Type,
+            IssueKind::Unsupported(
+                "A stop loss or take profit can only reduce a position.".to_owned(),
+            ),
+        ));
+        return issues;
+    }
     if spec.restrictions.limit_only && draft.order_type() != OrderType::Limit {
         issues.push(Issue::new(
             Field::Type,
@@ -318,6 +336,21 @@ pub fn validate_draft(
                 ));
             }
         }
+        OrderKind::Trigger {
+            base_size,
+            trigger_price,
+            ..
+        } => {
+            check_amount(
+                &mut issues,
+                Field::Size,
+                *base_size,
+                spec.base_increment,
+                spec.base_min,
+                spec.base_max,
+            );
+            check_price(&mut issues, Field::StopPrice, *trigger_price, spec);
+        }
         OrderKind::StopLimit {
             base_size,
             stop_price,
@@ -383,6 +416,8 @@ pub fn requirement(
             estimated: false,
         }),
         Side::Buy => match &draft.kind {
+            // It gives a position back; nothing is bought with a balance.
+            OrderKind::Trigger { .. } => None,
             OrderKind::Market {
                 size: OrderSize::Quote(amount),
             } => Some(Requirement {
@@ -512,7 +547,45 @@ mod tests {
             native_edit: true,
             atomic_replace: false,
             brackets: false,
+            margin: None,
         }
+    }
+
+    #[test]
+    fn what_only_reduces_is_refused_where_there_are_no_positions() {
+        use crate::model::capabilities::MarginCaps;
+        use crate::model::types::TriggerRole;
+        let reasons = |caps: &Capabilities, draft: &OrderDraft| {
+            validate_draft(&spec(), caps, draft, NOW)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+        let mut close = limit("0.01", "100");
+        close.reduce_only = true;
+        assert!(reasons(&caps(), &close)[0].contains("reducing a position"));
+        let mut margin = caps();
+        margin.order_types.push(OrderType::StopMarket);
+        margin.margin = Some(MarginCaps {
+            reduce_only: true,
+            leverage: true,
+        });
+        assert!(reasons(&margin, &close).is_empty());
+
+        let stop = |price: &str, reduce_only| OrderDraft {
+            kind: OrderKind::Trigger {
+                base_size: d("0.01"),
+                trigger_price: d(price),
+                role: TriggerRole::StopLoss,
+            },
+            reduce_only,
+            ..limit("0.01", "100")
+        };
+        assert!(reasons(&margin, &stop("95", true)).is_empty());
+        assert!(reasons(&margin, &stop("95", false))[0].contains("only reduce"));
+        assert!(reasons(&margin, &stop("95.001", true))[0].contains("multiple"));
+        // The kind of trigger must be offered too.
+        assert!(!reasons(&caps(), &stop("95", true)).is_empty());
     }
 
     /// The step belongs to the price that is asked for, not to the market's price now.
@@ -558,6 +631,7 @@ mod tests {
                 post_only: false,
             },
             approved: Default::default(),
+            reduce_only: false,
         }
     }
 
@@ -624,6 +698,7 @@ mod tests {
                 size: OrderSize::Quote(d("25.00")),
             },
             approved: Default::default(),
+            reduce_only: false,
         };
         assert!(issues(&draft).is_empty());
         draft.kind = OrderKind::Market {
@@ -651,6 +726,7 @@ mod tests {
                 size: OrderSize::Quote(d("25.00")),
             },
             approved: Default::default(),
+            reduce_only: false,
         };
         assert!(matches!(issues(&draft)[0].kind, IssueKind::Unsupported(_)));
     }
@@ -667,6 +743,7 @@ mod tests {
                 size: OrderSize::Base(d("0.01")),
             },
             approved: Default::default(),
+            reduce_only: false,
         };
         let found = validate_draft(&spec(), &limited, &market, NOW);
         assert_eq!(found[0].field, Field::Type);
@@ -694,6 +771,7 @@ mod tests {
                 size: OrderSize::Base(d("0.01")),
             },
             approved: Default::default(),
+            reduce_only: false,
         };
         assert_eq!(
             validate_draft(&spec, &caps(), &market, NOW)[0].field,
@@ -755,6 +833,7 @@ mod tests {
                 tif: TimeInForce::GoodTilCancelled,
             },
             approved: Default::default(),
+            reduce_only: false,
         };
         let found = issues(&draft);
         assert_eq!(found.len(), 1);
@@ -822,6 +901,7 @@ mod tests {
                 size: OrderSize::Base(d("0.001")),
             },
             approved: Default::default(),
+            reduce_only: false,
         };
         assert_eq!(funds_shortfall(&spec, &market, &balances, None), None);
         assert!(

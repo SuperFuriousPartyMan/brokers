@@ -139,6 +139,7 @@ pub fn order_body(draft: &OrderDraft, client_id: &str) -> Result<Value> {
         body.insert("position_intent".into(), json!("sell_to_close"));
     }
     match &draft.kind {
+        OrderKind::Trigger { .. } => return Err(OrderDraft::needs_a_position()),
         OrderKind::Market { size } => {
             body.insert("type".into(), json!("market"));
             body.insert("time_in_force".into(), json!("day"));
@@ -304,6 +305,7 @@ pub fn order_from(dto: &OrderDto) -> Option<LiveOrder> {
         updated_ms: dto.updated_at.as_deref().and_then(parse_time_ms),
         reason,
         // Alpaca does not say whether a stop has triggered.
+        acts_on: Default::default(),
         stop_triggered: false,
     })
 }
@@ -327,6 +329,7 @@ pub fn fill_from(dto: &FillDto) -> Option<LiveFill> {
         fee: Decimal::ZERO,
         liquidity: None,
         time_ms: dto.transaction_time.as_deref().and_then(parse_time_ms)?,
+        cause: Default::default(),
     })
 }
 
@@ -395,6 +398,7 @@ mod tests {
             side,
             kind,
             approved: Default::default(),
+            reduce_only: false,
         }
     }
 

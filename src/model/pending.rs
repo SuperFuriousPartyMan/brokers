@@ -59,6 +59,18 @@ impl PendingSubmission {
                 None,
                 post_only,
             ),
+            OrderKind::Trigger {
+                base_size,
+                trigger_price,
+                role,
+            } => (
+                OrderSize::Base(base_size),
+                None,
+                None,
+                Some(trigger_price),
+                Some(role.direction(self.draft.side)),
+                false,
+            ),
             OrderKind::StopLimit {
                 base_size,
                 stop_price,
@@ -94,6 +106,7 @@ impl PendingSubmission {
             created_ms: Some(self.created_ms),
             updated_ms: None,
             reason: None,
+            acts_on: Default::default(),
             stop_triggered: false,
         }
     }
@@ -378,6 +391,7 @@ mod tests {
                     size: crate::model::types::OrderSize::Base(crate::model::test_support::d("1")),
                 },
                 approved: Default::default(),
+                reduce_only: false,
             },
             created_ms: 0,
             expires_ms: None,
