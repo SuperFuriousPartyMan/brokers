@@ -174,6 +174,10 @@ pub struct BrokerSnapshot {
     /// Which runtime this is: unique in the process, and never reused. A preview, a quote or a
     /// confirmation made against one generation says nothing about the next.
     pub generation: u64,
+    /// How often this runtime has become live: it rises when the connection is back after it was
+    /// lost, however short that was. Anything can have happened to the account in between, so what
+    /// the broker said of an order before says nothing after.
+    pub connected: u64,
     pub broker: BrokerId,
     pub status: Status,
     pub session: Option<Session>,
@@ -211,6 +215,7 @@ impl BrokerSnapshot {
         Self {
             revision: 0,
             generation: 0,
+            connected: 0,
             broker,
             status: Status::Connecting,
             session: None,
@@ -845,6 +850,9 @@ impl Worker {
 
     fn set_status(&mut self, status: Status) {
         if self.snapshot.status != status {
+            if status == Status::Live {
+                self.snapshot.connected += 1;
+            }
             self.snapshot.status = status;
             self.dirty = true;
         }
