@@ -14,7 +14,8 @@
 //!    clock, and a lookup that has to search by time starts from it: an adapter allows for one that
 //!    was wrong.)
 //! 4. Sending again is an explicit act ([`retry`]), uses the **same** client order id, and looks
-//!    first.
+//!    first. It sends what was approved then, which can be long ago: an interface that offers to look
+//!    an order up uses [`reconcile`] alone ([`crate::BrokerRuntime::look_up`]).
 //! 5. A submission belongs to the **account** of the session that made it. Only a session on that
 //!    account looks it up, settles it or sends it again; a session on another account (a different
 //!    portfolio or sub-account, say) refuses, because the same client order id means nothing there and a

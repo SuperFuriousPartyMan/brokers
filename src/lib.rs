@@ -83,8 +83,8 @@ pub use model::types::*;
 pub use model::validate;
 pub use net::{Direct, Network, Proxy, ProxyCredentials, ProxyProtocol, Route};
 pub use runtime::{
-    BrokerRuntime, BrokerSnapshot, NoticeSink, OrderBlock, Pending, PendingState, PendingView,
-    RuntimeConfig, Status, Waker,
+    BrokerRuntime, BrokerSnapshot, LookedUp, NoticeSink, OrderBlock, Pending, PendingState,
+    PendingView, RuntimeConfig, Status, Waker,
 };
 pub use rust_decimal::Decimal;
 pub use secret::{Credentials, MemorySecretStore, SecretStore, SecretStoreError};

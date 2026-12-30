@@ -12,7 +12,7 @@ use crate::model::pending::{MemoryJournal, PendingJournal};
 use crate::model::reducer::{Notice, NoticeKind};
 use crate::model::types::{OrderDraft, OrderId, OrderStatus};
 use crate::runtime::{
-    BrokerRuntime, BrokerSnapshot, NoticeSink, PendingState, RuntimeConfig, Status, Waker,
+    BrokerRuntime, BrokerSnapshot, LookedUp, NoticeSink, PendingState, RuntimeConfig, Status, Waker,
 };
 use crate::secret::Credentials;
 use crate::testing::ManualClock;
@@ -439,7 +439,10 @@ fn a_lost_reply_is_reconciled(exchange: &dyn Exchange) {
         1,
         "the order is now shown"
     );
-    assert!(f.journal.unresolved(f.broker_id()).unwrap().is_empty());
+    // It may have been listed before it was looked up.
+    wait_until("the record to be closed", || {
+        f.journal.unresolved(f.broker_id()).unwrap().is_empty()
+    });
     assert_eq!(exchange.order_posts(), 1, "reconciling sends nothing");
     f.runtime.stop();
 }
@@ -772,6 +775,15 @@ fn a_failed_lookup_keeps_the_unconfirmed_order(exchange: &dyn Exchange) {
     // The lookup fails (the key stops working): the order may still be live, so it stays listed
     // and recorded. It is not "gone" just because one lookup did not answer.
     exchange.revoke_key();
+    // Where orders can be read without the key the answer is that it is not listed yet.
+    let look_up = f.runtime.look_up(client_id.clone(), f.account()).wait();
+    assert!(
+        match &look_up {
+            Ok(found) => *found == LookedUp::NotListedYet,
+            Err(error) => error.kind != ErrorKind::NotFound,
+        },
+        "{look_up:?}"
+    );
     let error = f
         .runtime
         .retry(client_id.clone(), f.account())

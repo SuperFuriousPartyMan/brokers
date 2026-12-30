@@ -31,7 +31,7 @@ use crate::model::quotes::QuoteBoard;
 use crate::model::reducer::{Book, Notice, NoticeKind, OrderView, Source};
 use crate::model::types::{
     AccountId, AccountRef, Balance, BrokerId, ClientOrderId, LiveFill, LiveOrder, OrderDraft,
-    OrderId, ProductId, ProductSpec, Quote,
+    OrderId, OrderStatus, ProductId, ProductSpec, Quote,
 };
 use crate::model::validate::validate_draft;
 use crate::secret::Credentials;
@@ -310,6 +310,18 @@ impl BrokerSnapshot {
     }
 }
 
+/// What looking an unconfirmed order up found.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LookedUp {
+    /// The broker has it, in this state: it may rest, have filled, or be over already.
+    Found(OrderStatus),
+    /// The broker does not have it, and has had its time to list it: past the end of an order that
+    /// carries one, else two minutes of waiting. Its record is closed.
+    NotPlaced,
+    /// The broker does not list it, and it could still arrive. It stays unconfirmed.
+    NotListedYet,
+}
+
 /// A request in flight. Poll it from the interface's frame loop.
 pub struct Pending<T>(Receiver<Result<T>>);
 
@@ -354,6 +366,7 @@ type Reply<T> = Sender<Result<T>>;
 enum Command {
     Submit(OrderDraft, AccountId, Reply<PlacedOrder>),
     Retry(ClientOrderId, AccountId, Reply<PlacedOrder>),
+    LookUp(ClientOrderId, AccountId, Reply<LookedUp>),
     Preview(OrderDraft, AccountId, Reply<OrderPreview>),
     Cancel(Vec<OrderId>, Reply<Vec<CancelResult>>),
     PreviewEdit(OrderId, OrderChange, Reply<EditPreview>),
@@ -477,8 +490,18 @@ impl BrokerRuntime {
         self.ask(|reply| Command::Submit(draft, account, reply))
     }
 
-    /// Sends an unconfirmed submission again, under its original client id, after looking first.
-    /// Refused unless `account` is this runtime's account and the submission is its own.
+    /// Looks an unconfirmed submission up now. **Nothing is sent**, whatever the answer: an order that
+    /// never arrived was approved for the market and the position of another moment, and only the user
+    /// can say, of a new preview, that they still want it. Refused unless `account` is this runtime's
+    /// account and the submission is its own.
+    pub fn look_up(&self, client_id: ClientOrderId, account: AccountId) -> Pending<LookedUp> {
+        self.ask(|reply| Command::LookUp(client_id, account, reply))
+    }
+
+    /// **Sends** an unconfirmed submission again if it is not found, under its original client id. It
+    /// is as it was approved then, however long ago: ask the user first, and prefer
+    /// [`BrokerRuntime::look_up`] and a new order. Refused unless `account` is this runtime's account
+    /// and the submission is its own.
     pub fn retry(&self, client_id: ClientOrderId, account: AccountId) -> Pending<PlacedOrder> {
         self.ask(|reply| Command::Retry(client_id, account, reply))
     }
@@ -801,7 +824,20 @@ impl Worker {
         self.snapshot.revision = revision;
         self.snapshot.orders = self.book.views();
         self.snapshot.fills = self.book.fills().to_vec();
-        self.snapshot.pending = self.pending.values().cloned().collect();
+        // An order whose answer was lost may be listed before it is looked up. It is live then, and
+        // showing it as unconfirmed beside that would look like two orders.
+        let orders = &self.snapshot.orders;
+        let is_listed = |id: &ClientOrderId| {
+            orders
+                .iter()
+                .any(|view| view.order.client_id.as_ref() == Some(id))
+        };
+        self.snapshot.pending = self
+            .pending
+            .values()
+            .filter(|pending| !is_listed(&pending.client_id))
+            .cloned()
+            .collect();
         let snapshot = Arc::new(self.snapshot.clone());
         *self.shared.snapshot.write().expect("snapshot lock") = snapshot;
         self.config.waker.wake();
@@ -1354,9 +1390,9 @@ impl Worker {
     }
 
     fn reconcile_pending(&mut self) {
-        let Some(connection) = self.connection.clone() else {
+        if self.connection.is_none() {
             return;
-        };
+        }
         let Some(entries) = self.own_records() else {
             return;
         };
@@ -1371,45 +1407,75 @@ impl Worker {
         }
         self.waiting
             .retain(|id, _| entries.iter().any(|entry| &entry.client_id.0 == id));
-        let now = self.now();
         for entry in entries {
-            let waited = self.waited(&entry);
-            match submit::reconcile(
-                connection.as_ref(),
-                self.config.journal.as_ref(),
-                &entry,
-                waited,
-            ) {
-                Ok(submit::Reconciled::Placed(order)) => {
-                    self.pending.remove(&entry.client_id.0);
-                    self.apply_order(*order, Source::Refetch);
-                    self.fills_due_ms = Some(now);
-                    self.balances_due_ms = Some(now);
-                    self.dirty = true;
-                }
-                // The order is live and shown; only the record could not be closed, and it is
-                // looked at again on the next round.
-                Ok(submit::Reconciled::PlacedUnsettled(order, error)) => {
-                    self.pending.remove(&entry.client_id.0);
-                    self.apply_order(*order, Source::Refetch);
-                    self.fills_due_ms = Some(now);
-                    self.balances_due_ms = Some(now);
-                    self.note_error(&unsettled_record(&error));
-                }
-                // The row leaves the screen, so the user is told why: once, as the journal has let
-                // go of the entry and no later round sees it.
-                Ok(submit::Reconciled::NotPlaced) => {
-                    self.pending.remove(&entry.client_id.0);
-                    self.deliver(vec![Notice {
-                        kind: NoticeKind::NotPlaced,
-                        order: entry.never_placed(),
-                    }]);
-                    self.dirty = true;
-                }
-                Ok(submit::Reconciled::NotListedYet) => {}
-                Err(error) => self.note_error(&error),
+            if let Err(error) = self.settle(&entry) {
+                self.note_error(&error);
             }
         }
+    }
+
+    /// Looks one submission up and settles it if the answer is final. Sends nothing.
+    fn settle(&mut self, entry: &PendingSubmission) -> Result<LookedUp> {
+        let connection = self.connection.clone().ok_or_else(Self::not_connected)?;
+        let waited = self.waited(entry);
+        let found = submit::reconcile(
+            connection.as_ref(),
+            self.config.journal.as_ref(),
+            entry,
+            waited,
+        )?;
+        let now = self.now();
+        let (order, unsettled) = match found {
+            submit::Reconciled::Placed(order) => (order, None),
+            // The order is live and shown; only the record could not be closed, and it is looked at
+            // again on the next round.
+            submit::Reconciled::PlacedUnsettled(order, error) => (order, Some(error)),
+            // The row leaves the screen, so the user is told why: once, as the journal has let go of
+            // the entry and no later round sees it.
+            submit::Reconciled::NotPlaced => {
+                self.pending.remove(&entry.client_id.0);
+                self.deliver(vec![Notice {
+                    kind: NoticeKind::NotPlaced,
+                    order: entry.never_placed(),
+                }]);
+                self.dirty = true;
+                return Ok(LookedUp::NotPlaced);
+            }
+            submit::Reconciled::NotListedYet => return Ok(LookedUp::NotListedYet),
+        };
+        let status = order.status;
+        self.pending.remove(&entry.client_id.0);
+        self.apply_order(*order, Source::Refetch);
+        self.fills_due_ms = Some(now);
+        self.balances_due_ms = Some(now);
+        self.dirty = true;
+        if let Some(error) = &unsettled {
+            self.note_error(&unsettled_record(error));
+        }
+        Ok(LookedUp::Found(status))
+    }
+
+    fn look_up_now(&mut self, client_id: &ClientOrderId) -> Result<LookedUp> {
+        let entry = self.unresolved(client_id)?;
+        self.settle(&entry)
+    }
+
+    /// The record of a submission that is not settled yet.
+    fn unresolved(&mut self, client_id: &ClientOrderId) -> Result<PendingSubmission> {
+        let id = self.broker.descriptor().id;
+        self.config
+            .journal
+            .unresolved(id)
+            .map_err(|error| {
+                let error = journal_unreadable(&error);
+                self.set_journal_error(Some(error.clone()));
+                journal_blocks_orders(&error)
+            })?
+            .into_iter()
+            .find(|entry| &entry.client_id == client_id)
+            .ok_or_else(|| {
+                BrokerError::new(ErrorKind::NotFound, "That order is no longer waiting.")
+            })
     }
 
     fn set_journal_error(&mut self, error: Option<BrokerError>) {
@@ -1514,6 +1580,7 @@ impl Worker {
                 Command::Submit(_, _, reply) | Command::Retry(_, _, reply) => {
                     return self.answer(&reply, Err(read_only()));
                 }
+                Command::LookUp(_, _, reply) => return self.answer(&reply, Err(read_only())),
                 Command::Preview(_, _, reply) => return self.answer(&reply, Err(read_only())),
                 Command::Cancel(_, reply) => return self.answer(&reply, Err(read_only())),
                 Command::PreviewEdit(_, _, reply) => return self.answer(&reply, Err(read_only())),
@@ -1530,6 +1597,12 @@ impl Worker {
                 let result = self
                     .expect_account(&account)
                     .and_then(|()| self.submit(draft));
+                self.answer(&reply, result);
+            }
+            Command::LookUp(client_id, account, reply) => {
+                let result = self
+                    .expect_account(&account)
+                    .and_then(|()| self.look_up_now(&client_id));
                 self.answer(&reply, result);
             }
             Command::Retry(client_id, account, reply) => {
@@ -1706,21 +1779,7 @@ impl Worker {
     }
 
     fn retry(&mut self, client_id: &ClientOrderId) -> Result<PlacedOrder> {
-        let id = self.broker.descriptor().id;
-        let entry: PendingSubmission = self
-            .config
-            .journal
-            .unresolved(id)
-            .map_err(|error| {
-                let error = journal_unreadable(&error);
-                self.set_journal_error(Some(error.clone()));
-                journal_blocks_orders(&error)
-            })?
-            .into_iter()
-            .find(|entry| &entry.client_id == client_id)
-            .ok_or_else(|| {
-                BrokerError::new(ErrorKind::NotFound, "That order is no longer waiting.")
-            })?;
+        let entry = self.unresolved(client_id)?;
         let rules = self.broker.descriptor().client_id;
         let waited = self.waited(&entry);
         let connection = self.connection.clone().ok_or_else(Self::not_connected)?;
