@@ -967,3 +967,53 @@ fn placing_an_order_on_the_sandbox_leaves_no_error_behind() {
     }
     runtime.stop();
 }
+
+/// The computer's clock runs ten minutes ahead: the order filled before the time from which it is
+/// looked for, by that clock. "Not found" would tell the user that it was never placed.
+#[test]
+fn a_filled_order_is_found_with_a_clock_that_is_wrong() {
+    const AHEAD: i64 = 600_000;
+    const LOOKBACK: i64 = 60_000;
+    /// More than are looked through among the orders since.
+    const OTHERS: usize = 3_000;
+    let fake = FakeCoinbase::start();
+    let connection = Coinbase
+        .connect(
+            &credentials(&generate_key_pem()),
+            &Env::default()
+                .with_loopback_base_url(fake.url())
+                .with_request_gap(Duration::from_millis(1)),
+        )
+        .expect("connect to the fake exchange");
+    let client_id = ClientOrderId::new("fast-clock");
+    let placed = connection.place(&limit_buy(), &client_id).unwrap();
+    fake.set_order(placed.order_id.as_str(), "FILLED", "0.001");
+    // Whoever trades that much must not have every order whose answer was lost stay unconfirmed.
+    fake.with_state(|state| {
+        state.honours_times = true;
+        state.orders[0].created_time = crate::time::format_rfc3339_ms(NOW);
+        let ours = state.orders[0].clone();
+        state
+            .orders
+            .extend((1..=OTHERS).map(|n| super::fake::FakeOrder {
+                id: format!("other-{n}"),
+                client_id: format!("other-{n}"),
+                created_time: crate::time::format_rfc3339_ms(NOW + n as i64),
+                ..ours.clone()
+            }));
+    });
+    let since = NOW + AHEAD - LOOKBACK;
+    let found = connection
+        .find_by_client_id(&client_id, since)
+        .unwrap()
+        .expect("the filled order");
+    assert_eq!(found.id, placed.order_id);
+    // An order that was never made is still not found, once all of them were looked through.
+    let other = ClientOrderId::new("never-made");
+    assert!(
+        connection
+            .find_by_client_id(&other, since)
+            .unwrap()
+            .is_none()
+    );
+}

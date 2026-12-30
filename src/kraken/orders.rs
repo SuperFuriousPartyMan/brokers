@@ -29,8 +29,10 @@ use crate::model::types::{
 const MAX_TRADES_PAGE: u32 = 100;
 const DEFAULT_PAGE: u32 = 50;
 const TRADE_LOOKUP: usize = 20;
-/// How far before an order's own time a lookup by client id starts, in seconds.
-const LOOKBACK_SECONDS: i64 = 120;
+/// How far before an order's own time a lookup by client id starts, in seconds. A day: the time is by
+/// this computer's clock, which may have been wrong or set since, and one that starts too late calls
+/// an order that filled never placed. The list is of that one id, so it is no longer for it.
+const LOOKBACK_SECONDS: i64 = 24 * 60 * 60;
 
 fn as_fields<'a>(params: &'a [(&'static str, String)]) -> Vec<(&'a str, &'a str)> {
     params.iter().map(|(k, v)| (*k, v.as_str())).collect()
@@ -392,7 +394,8 @@ impl KrakenConnection {
         if from_open.is_some() {
             return Ok(from_open);
         }
-        let start = (since_ms.div_euclid(1000) - LOOKBACK_SECONDS)
+        let since = self.api.as_server_ms(since_ms);
+        let start = (since.div_euclid(1000) - LOOKBACK_SECONDS)
             .max(0)
             .to_string();
         let closed: ClosedOrdersResult = decode(

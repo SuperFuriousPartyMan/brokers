@@ -814,6 +814,33 @@ fn an_order_is_found_by_the_id_we_chose_open_or_closed() {
     assert_eq!(sent(&exchange, "/0/private/ClosedOrders").len(), 2);
 }
 
+/// The computer's clock runs ten minutes ahead: the order filled before the time from which it is
+/// looked for, by that clock. "Not found" would tell the user that it was never placed.
+#[test]
+fn a_filled_order_is_found_with_a_clock_that_is_wrong() {
+    use crate::adapter::Clock as _;
+    use crate::testing::conformance::Exchange as _;
+    const AHEAD: i64 = 600_000;
+    for set_after_connecting in [false, true] {
+        let exchange = KrakenExchange::start();
+        let clock = std::sync::Arc::new(crate::testing::ManualClock::new(0));
+        if !set_after_connecting {
+            clock.set_ahead(AHEAD);
+        }
+        let env = exchange.env(clock.clone());
+        let connection = Kraken.connect(&credentials(), &env).expect("connect");
+        if set_after_connecting {
+            clock.set_ahead(AHEAD);
+        }
+        let done = place(connection.as_ref(), 1);
+        exchange.rest.set_order(done.as_str(), "FILLED", "0.001");
+        let found = connection
+            .find_by_client_id(&cid(1), clock.now_ms() - 60_000)
+            .unwrap();
+        assert_eq!(found.map(|order| order.id), Some(done));
+    }
+}
+
 #[test]
 fn a_lookup_that_fails_is_an_error_not_an_absence() {
     let exchange = KrakenExchange::start();
