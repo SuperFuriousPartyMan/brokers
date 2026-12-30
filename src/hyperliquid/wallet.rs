@@ -245,7 +245,7 @@ fn quantity(bytes: &[u8]) -> String {
 }
 
 /// The address whose key made `signature` over `hash`, as the exchange works it out.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub fn recover(hash: &[u8; 32], signature: &Signature) -> Option<Address> {
     let scalar =
         |text: &str| -> Option<[u8; 32]> { unhex(&format!("{:0>64}", text.strip_prefix("0x")?)) };

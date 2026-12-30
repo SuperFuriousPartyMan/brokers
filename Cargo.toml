@@ -94,6 +94,10 @@ name = "bitget_mock"
 required-features = ["testing", "bitget"]
 
 [[example]]
+name = "hyperliquid_mock"
+required-features = ["testing", "hyperliquid"]
+
+[[example]]
 name = "bybit_testnet"
 required-features = ["testing", "bybit"]
 

@@ -20,16 +20,32 @@ mod api;
 mod approval;
 mod connection;
 mod descriptor;
+#[cfg(any(test, feature = "testing"))]
+pub mod fake;
 mod ledger;
 mod mapping;
 mod orders;
 mod perp;
+#[cfg(any(test, feature = "testing"))]
+pub mod play;
 mod stream;
 pub(crate) mod wallet;
 mod wire;
 
 #[cfg(test)]
+mod account_tests;
+#[cfg(test)]
+mod leak_tests;
+#[cfg(test)]
 mod live_shapes_tests;
+#[cfg(test)]
+mod orders_tests;
+#[cfg(test)]
+mod perp_tests;
+#[cfg(test)]
+mod perp_trading_tests;
+#[cfg(test)]
+mod stream_tests;
 
 use crate::adapter::{Broker, Connection, Descriptor, Env, MarketRef, ProductResolution};
 use crate::error::Result;
@@ -195,6 +211,12 @@ mod tests {
 
     fn found(symbol: &str) -> ProductResolution {
         ProductResolution::Market(ProductId::new(symbol))
+    }
+
+    #[test]
+    fn the_adapter_passes_the_conformance_suite() {
+        use crate::testing::conformance::run_all;
+        run_all(|| Box::new(fake::HyperliquidExchange::start()));
     }
 
     #[test]

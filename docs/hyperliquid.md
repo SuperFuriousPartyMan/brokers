@@ -12,7 +12,8 @@ three actions, `order`, `cancel` and `updateLeverage`.
 | `hyperliquid-perp` | Perpetuals, own and builder-deployed (HIP-3), real money | Account address + API wallet private key |
 | `hyperliquid-perp-testnet` | Hyperliquid's own perpetuals on the test network, traded with play money | Account address + API wallet private key, made on the test network |
 
-The adapter is `experimental`.
+The adapter is `experimental`. The fake exchange in `src/hyperliquid/fake.rs` is **constructed** from the
+reference and from public answers; it checks signatures the way the exchange documents them.
 
 ## Tried on the real exchange
 
@@ -36,7 +37,8 @@ slightly more than is charged.
 perpetuals exchange), a resting limit order that fills, an order that fills in part, a stop or target
 that fires, a short, closing a part of a position, a change of leverage with a position open,
 isolated-only and builder-deployed markets, a liquidation, a sub-account, an API wallet that is removed
-while connected, and a connection or answer lost during an order.
+while connected, and a connection or answer lost during an order. The tests cover these against the fake
+exchange only.
 
 **Nothing was tried on the test network.** Signatures for it are checked against the official SDK's.
 
