@@ -204,6 +204,7 @@ impl BitpandaConnection {
             slippage: None,
             problems,
             warnings,
+            worst_price: None,
         })
     }
 

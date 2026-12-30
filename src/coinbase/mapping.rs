@@ -457,6 +457,7 @@ mod tests {
                 tif,
                 post_only,
             },
+            approved: Default::default(),
         }
     }
 
@@ -490,6 +491,7 @@ mod tests {
             product: ProductId::new("BTC-USD"),
             side: Side::Sell,
             kind: OrderKind::Market { size },
+            approved: Default::default(),
         };
         assert_eq!(
             order_configuration(&market(OrderSize::Quote(d("25.00")))).unwrap(),
@@ -509,6 +511,7 @@ mod tests {
                 direction: StopDirection::Down,
                 tif: TimeInForce::GoodTilCancelled,
             },
+            approved: Default::default(),
         };
         assert_eq!(
             order_configuration(&stop).unwrap(),

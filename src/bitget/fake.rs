@@ -833,6 +833,7 @@ impl crate::testing::conformance::Exchange for BitgetExchange {
                 tif: TimeInForce::GoodTilCancelled,
                 post_only: false,
             },
+            approved: Default::default(),
         }
     }
 

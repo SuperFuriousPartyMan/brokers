@@ -1147,6 +1147,7 @@ impl crate::testing::conformance::Exchange for BitvavoExchange {
                 tif: TimeInForce::GoodTilCancelled,
                 post_only: false,
             },
+            approved: Default::default(),
         }
     }
 

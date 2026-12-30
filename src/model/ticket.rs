@@ -248,6 +248,7 @@ impl TicketDraft {
                 product: ctx.spec.id.clone(),
                 side: self.side,
                 kind,
+                approved: Default::default(),
             }),
             _ => Err(issues),
         }

@@ -36,6 +36,7 @@ fn limit() -> OrderDraft {
             tif: TimeInForce::GoodTilCancelled,
             post_only: false,
         },
+        approved: Default::default(),
     }
 }
 

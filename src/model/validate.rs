@@ -557,6 +557,7 @@ mod tests {
                 tif: TimeInForce::GoodTilCancelled,
                 post_only: false,
             },
+            approved: Default::default(),
         }
     }
 
@@ -622,6 +623,7 @@ mod tests {
             kind: OrderKind::Market {
                 size: OrderSize::Quote(d("25.00")),
             },
+            approved: Default::default(),
         };
         assert!(issues(&draft).is_empty());
         draft.kind = OrderKind::Market {
@@ -648,6 +650,7 @@ mod tests {
             kind: OrderKind::Market {
                 size: OrderSize::Quote(d("25.00")),
             },
+            approved: Default::default(),
         };
         assert!(matches!(issues(&draft)[0].kind, IssueKind::Unsupported(_)));
     }
@@ -663,6 +666,7 @@ mod tests {
             kind: OrderKind::Market {
                 size: OrderSize::Base(d("0.01")),
             },
+            approved: Default::default(),
         };
         let found = validate_draft(&spec(), &limited, &market, NOW);
         assert_eq!(found[0].field, Field::Type);
@@ -689,6 +693,7 @@ mod tests {
             kind: OrderKind::Market {
                 size: OrderSize::Base(d("0.01")),
             },
+            approved: Default::default(),
         };
         assert_eq!(
             validate_draft(&spec, &caps(), &market, NOW)[0].field,
@@ -749,6 +754,7 @@ mod tests {
                 direction: StopDirection::Down,
                 tif: TimeInForce::GoodTilCancelled,
             },
+            approved: Default::default(),
         };
         let found = issues(&draft);
         assert_eq!(found.len(), 1);
@@ -815,6 +821,7 @@ mod tests {
             kind: OrderKind::Market {
                 size: OrderSize::Base(d("0.001")),
             },
+            approved: Default::default(),
         };
         assert_eq!(funds_shortfall(&spec, &market, &balances, None), None);
         assert!(

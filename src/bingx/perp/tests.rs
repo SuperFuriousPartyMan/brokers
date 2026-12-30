@@ -47,6 +47,7 @@ fn draft() -> OrderDraft {
         kind: OrderKind::Market {
             size: OrderSize::Base(d("0.01")),
         },
+        approved: Default::default(),
     }
 }
 

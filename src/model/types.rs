@@ -217,6 +217,20 @@ pub struct OrderDraft {
     pub product: ProductId,
     pub side: Side,
     pub kind: OrderKind,
+    /// What the preview said and the user agreed to. Empty in an order nobody previewed, and in a
+    /// record written before there was such a thing.
+    #[serde(default)]
+    pub approved: Approved,
+}
+
+/// What a user was told about an order and agreed to. The order is sent only within it: if the
+/// market has moved so that it would do something else, nothing is sent and the user is asked again.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Approved {
+    /// The worst price a market order may trade at ([`OrderPreview::worst_price`]).
+    ///
+    /// [`OrderPreview::worst_price`]: crate::model::orders::OrderPreview::worst_price
+    pub worst_price: Option<Decimal>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

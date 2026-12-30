@@ -176,6 +176,7 @@ impl RobinhoodConnection {
             slippage: None,
             problems,
             warnings,
+            worst_price: None,
         })
     }
 

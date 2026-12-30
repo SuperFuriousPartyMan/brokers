@@ -39,6 +39,7 @@ fn limit(side: Side, price: &str, size: &str) -> OrderDraft {
             tif: TimeInForce::GoodTilCancelled,
             post_only: false,
         },
+        approved: Default::default(),
     }
 }
 
@@ -144,6 +145,7 @@ fn market_orders_are_an_amount_to_spend_or_a_quantity_to_sell() {
         kind: OrderKind::Market {
             size: OrderSize::Quote(d("50")),
         },
+        approved: Default::default(),
     };
     let placed = connection
         .place(&buy, &ClientOrderId::new("m_buy"))

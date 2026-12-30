@@ -400,6 +400,7 @@ mod tests {
             product: ProductId::new("BTC-USDT"),
             side,
             kind,
+            approved: Default::default(),
         }
     }
 

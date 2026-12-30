@@ -889,6 +889,7 @@ impl BitvavoConnection {
                         tif: order.tif.unwrap_or(TimeInForce::GoodTilCancelled),
                         post_only: order.post_only,
                     },
+                    approved: Default::default(),
                 };
                 let rates = self.rates_for(&order.product);
                 estimate(&draft, bid, ask, rates.as_ref())
@@ -1011,6 +1012,7 @@ mod estimate_tests {
                 tif,
                 post_only,
             },
+            approved: Default::default(),
         }
     }
 
@@ -1073,6 +1075,7 @@ mod estimate_tests {
                 kind: OrderKind::Market {
                     size: OrderSize::Quote(d("100")),
                 },
+                approved: Default::default(),
             },
             None,
             Some(d("50")),

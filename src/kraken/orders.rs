@@ -203,6 +203,7 @@ impl KrakenConnection {
             slippage: None,
             problems,
             warnings: Vec::new(),
+            worst_price: None,
         })
     }
 
@@ -625,6 +626,7 @@ impl KrakenConnection {
                         tif: order.tif.unwrap_or(TimeInForce::GoodTilCancelled),
                         post_only: order.post_only,
                     },
+                    approved: Default::default(),
                 };
                 let rates = self.rates_for(&order.product);
                 estimate(&draft, bid, ask, rates.as_ref())
@@ -738,6 +740,7 @@ mod estimate_tests {
                 tif,
                 post_only,
             },
+            approved: Default::default(),
         }
     }
 
@@ -815,6 +818,7 @@ mod estimate_tests {
             kind: OrderKind::Market {
                 size: OrderSize::Base(d("1")),
             },
+            approved: Default::default(),
         };
         let none = estimate(&market, None, None, Some(&rates()));
         assert_eq!(none.quote, None);
@@ -833,6 +837,7 @@ mod estimate_tests {
                 direction: StopDirection::Down,
                 tif: TimeInForce::GoodTilCancelled,
             },
+            approved: Default::default(),
         };
         let figures = estimate(&stop, None, None, Some(&rates()));
         assert_eq!(figures.quote, Some(d("94")));

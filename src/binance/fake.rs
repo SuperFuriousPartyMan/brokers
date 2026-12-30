@@ -791,6 +791,7 @@ impl crate::testing::conformance::Exchange for BinanceExchange {
                 tif: TimeInForce::GoodTilCancelled,
                 post_only: false,
             },
+            approved: Default::default(),
         }
     }
 

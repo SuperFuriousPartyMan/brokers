@@ -184,6 +184,7 @@ impl BinanceConnection {
             slippage: None,
             problems,
             warnings: Vec::new(),
+            worst_price: None,
         })
     }
 
@@ -564,6 +565,7 @@ mod estimate_tests {
                 tif,
                 post_only,
             },
+            approved: Default::default(),
         }
     }
 
@@ -644,6 +646,7 @@ mod estimate_tests {
             kind: OrderKind::Market {
                 size: OrderSize::Base(d("1")),
             },
+            approved: Default::default(),
         };
         let none = estimate(&market, None, None, Some(&rates()));
         assert_eq!(none.quote, None);
@@ -658,6 +661,7 @@ mod estimate_tests {
             kind: OrderKind::Market {
                 size: OrderSize::Base(d("2")),
             },
+            approved: Default::default(),
         };
         let figures = estimate(&by_size, Some(d("99")), Some(d("100")), Some(&rates()));
         assert_eq!(figures.price, Some(d("100")));
@@ -686,6 +690,7 @@ mod estimate_tests {
                 direction: StopDirection::Down,
                 tif: TimeInForce::GoodTilCancelled,
             },
+            approved: Default::default(),
         };
         let figures = estimate(&stop, None, None, Some(&rates()));
         assert_eq!(figures.quote, Some(d("94")));

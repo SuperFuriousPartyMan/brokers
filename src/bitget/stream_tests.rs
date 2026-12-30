@@ -75,6 +75,7 @@ fn it_logs_in_subscribes_pings_and_reports_orders() {
             tif: TimeInForce::GoodTilCancelled,
             post_only: false,
         },
+        approved: Default::default(),
     };
     connection
         .place(&draft, &ClientOrderId::new("mine"))

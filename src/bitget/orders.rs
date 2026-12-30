@@ -188,6 +188,7 @@ impl BitgetConnection {
             slippage: None,
             problems: Vec::new(),
             warnings: Vec::new(),
+            worst_price: None,
         })
     }
 
@@ -350,6 +351,7 @@ impl BitgetConnection {
                         tif: order.tif.unwrap_or(TimeInForce::GoodTilCancelled),
                         post_only: order.post_only,
                     },
+                    approved: Default::default(),
                 };
                 let rates = self.rates_for(&order.product);
                 estimate(&draft, bid, ask, rates.as_ref())

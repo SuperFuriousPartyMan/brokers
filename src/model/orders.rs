@@ -28,6 +28,9 @@ pub struct OrderPreview {
     pub estimated_average_price: Option<Decimal>,
     /// Estimated slippage as a fraction (0.001 is 0.1%).
     pub slippage: Option<Decimal>,
+    /// The worst price a market order may trade at, where the venue is given one. It belongs in
+    /// [`Approved`](super::types::Approved) of the order that is sent.
+    pub worst_price: Option<Decimal>,
     /// The broker will refuse the order for these reasons.
     pub problems: Vec<Problem>,
     /// The broker will accept it but wants the user to know.

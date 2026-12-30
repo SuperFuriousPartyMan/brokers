@@ -40,6 +40,7 @@ pub(super) fn limit_draft(size: &str, price: &str) -> OrderDraft {
             tif: TimeInForce::GoodTilCancelled,
             post_only: false,
         },
+        approved: Default::default(),
     }
 }
 
@@ -299,6 +300,7 @@ fn market_stop_and_post_only_orders_use_krakens_own_types() {
         kind: OrderKind::Market {
             size: OrderSize::Base(d("0.5")),
         },
+        approved: Default::default(),
     };
     connection.place(&market, &cid(1)).unwrap();
     let stop = OrderDraft {
@@ -311,6 +313,7 @@ fn market_stop_and_post_only_orders_use_krakens_own_types() {
             direction: StopDirection::Down,
             tif: TimeInForce::GoodTilCancelled,
         },
+        approved: Default::default(),
     };
     connection.place(&stop, &cid(2)).unwrap();
     let post = OrderDraft {
@@ -895,6 +898,7 @@ fn a_preview_of_absurd_figures_does_not_panic() {
         kind: OrderKind::Market {
             size: OrderSize::Quote(d(max)),
         },
+        approved: Default::default(),
     };
     let _ = connection.preview(&market_quote);
 }

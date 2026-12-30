@@ -66,6 +66,7 @@ fn draft() -> OrderDraft {
             tif: TimeInForce::GoodTilCancelled,
             post_only: false,
         },
+        approved: Default::default(),
     }
 }
 

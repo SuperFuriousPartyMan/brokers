@@ -72,6 +72,7 @@ impl CoinbaseConnection {
                 .iter()
                 .map(|code| failure_text(code))
                 .collect(),
+            worst_price: None,
         })
     }
 

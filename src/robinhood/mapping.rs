@@ -254,6 +254,7 @@ mod tests {
             product: ProductId::new("BTC-USD"),
             side,
             kind,
+            approved: Default::default(),
         }
     }
 

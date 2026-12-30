@@ -35,6 +35,7 @@ fn limit(side: Side, size: &str, price: &str) -> OrderDraft {
             tif: TimeInForce::GoodTilCancelled,
             post_only: false,
         },
+        approved: Default::default(),
     }
 }
 
@@ -45,6 +46,7 @@ fn market(side: Side, size: &str) -> OrderDraft {
         kind: OrderKind::Market {
             size: OrderSize::Base(d(size)),
         },
+        approved: Default::default(),
     }
 }
 

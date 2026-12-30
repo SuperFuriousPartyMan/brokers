@@ -509,6 +509,7 @@ mod tests {
             product: ProductId::new("BTCUSDT"),
             side,
             kind,
+            approved: Default::default(),
         }
     }
 

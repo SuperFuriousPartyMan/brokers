@@ -377,6 +377,7 @@ mod tests {
                 kind: OrderKind::Market {
                     size: crate::model::types::OrderSize::Base(crate::model::test_support::d("1")),
                 },
+                approved: Default::default(),
             },
             created_ms: 0,
             expires_ms: None,

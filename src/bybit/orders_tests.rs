@@ -37,6 +37,7 @@ fn limit(side: Side, price: &str, size: &str) -> OrderDraft {
             tif: TimeInForce::GoodTilCancelled,
             post_only: false,
         },
+        approved: Default::default(),
     }
 }
 
@@ -106,6 +107,7 @@ fn market_orders_say_which_coin_their_size_is_in() {
             product: ProductId::new("BTCUSDT"),
             side: Side::Buy,
             kind: OrderKind::Market { size },
+            approved: Default::default(),
         };
         connection
             .place(&draft, &ClientOrderId::new(format!("m-{unit}")))
@@ -148,6 +150,7 @@ fn a_market_order_reads_back_in_the_unit_it_was_placed_in() {
                     product: ProductId::new("BTCUSDT"),
                     side,
                     kind: OrderKind::Market { size },
+                    approved: Default::default(),
                 },
                 &ClientOrderId::new(format!("rb-{n}")),
             )
@@ -534,6 +537,7 @@ fn a_preview_is_an_estimate_from_the_book_and_the_fee_rates_and_asks_bybit_nothi
             direction: crate::model::types::StopDirection::Down,
             tif: TimeInForce::GoodTilCancelled,
         },
+        approved: Default::default(),
     };
     assert_eq!(
         connection.preview(&stop).unwrap_err().kind,

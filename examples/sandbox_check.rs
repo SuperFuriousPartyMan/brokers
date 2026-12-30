@@ -38,6 +38,7 @@ fn main() {
             tif: TimeInForce::GoodTilCancelled,
             post_only: false,
         },
+        approved: Default::default(),
     };
     println!("preview: {:?}", connection.preview(&draft));
     let placed = connection.place(&draft, &ClientOrderId::new("sandbox-check-1"));

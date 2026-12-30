@@ -165,6 +165,7 @@ impl BingxConnection {
             slippage: None,
             problems: Vec::new(),
             warnings: Vec::new(),
+            worst_price: None,
         })
     }
 
@@ -565,6 +566,7 @@ mod tests {
                 tif,
                 post_only,
             },
+            approved: Default::default(),
         }
     }
 
@@ -629,6 +631,7 @@ mod tests {
             kind: OrderKind::Market {
                 size: OrderSize::Quote(d("250")),
             },
+            approved: Default::default(),
         };
         let figures = estimate(&draft, Some(d("99")), Some(d("100")), Some(&RATES));
         assert_eq!(figures.quote, Some(d("250")));

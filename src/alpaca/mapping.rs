@@ -394,6 +394,7 @@ mod tests {
             product: ProductId::new("AAPL"),
             side,
             kind,
+            approved: Default::default(),
         }
     }
 
