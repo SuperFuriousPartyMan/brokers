@@ -30,6 +30,7 @@ pub fn spec_from(pair: &PairDto, now_ms: i64) -> Option<ProductSpec> {
         quote: pair.quote_asset.to_ascii_uppercase(),
         display_name: id,
         price_increment: positive(&pair.tick_size).unwrap_or(Decimal::ZERO),
+        price_figures: None,
         base_increment: size_increment,
         quote_increment: positive(&pair.amount_increment).unwrap_or(Decimal::ZERO),
         // The smallest size is one step; the smallest order is stated as money.

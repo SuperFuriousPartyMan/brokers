@@ -115,6 +115,7 @@ pub fn spec_from(dto: &ContractDto, now_ms: i64) -> Option<ProductSpec> {
         quote: quote.to_owned(),
         display_name: dto.symbol.clone(),
         price_increment,
+        price_figures: None,
         base_increment: step(&dto.quantity_precision)?,
         quote_increment: price_increment,
         base_min: positive(&dto.trade_min_quantity)?,

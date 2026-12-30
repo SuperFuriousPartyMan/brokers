@@ -373,6 +373,7 @@ pub fn spec_from(dto: &InstrumentDto, now_ms: i64) -> Option<ProductSpec> {
         quote: dto.quote_ccy.clone(),
         display_name: format!("{}/{}", dto.base_ccy, dto.quote_ccy),
         price_increment,
+        price_figures: None,
         base_increment,
         // No amount to spend is sent, so this step is never used to place anything.
         quote_increment: Decimal::new(1, 8),

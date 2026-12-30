@@ -345,6 +345,7 @@ pub fn spec_from(dto: &SymbolDto, now_ms: i64) -> Option<(ProductSpec, Listing)>
         quote: quote.to_owned(),
         display_name: format!("{base}/{quote}"),
         price_increment,
+        price_figures: None,
         base_increment,
         quote_increment: price_increment,
         base_min,

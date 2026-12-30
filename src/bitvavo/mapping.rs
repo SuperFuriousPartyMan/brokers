@@ -509,6 +509,7 @@ pub fn spec_from(dto: &MarketDto, now_ms: i64) -> Option<ProductSpec> {
             dto.quote.to_ascii_uppercase()
         ),
         price_increment: tick,
+        price_figures: None,
         base_increment,
         quote_increment,
         base_min: opt_decimal(&dto.min_order_in_base)

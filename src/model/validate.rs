@@ -159,14 +159,15 @@ fn check_amount(
 }
 
 fn check_price(issues: &mut Vec<Issue>, field: Field, value: Decimal, spec: &ProductSpec) {
+    let increment = spec.price_step_at(value);
     if value <= Decimal::ZERO {
         issues.push(Issue::new(field, IssueKind::NotPositive));
-    } else if !is_multiple(value, spec.price_increment) {
+    } else if !is_multiple(value, increment) {
         issues.push(Issue::new(
             field,
             IssueKind::OffIncrement {
-                increment: spec.price_increment,
-                nearest_below: floor_to_increment(value, spec.price_increment),
+                increment,
+                nearest_below: floor_to_increment(value, increment),
             },
         ));
     }
@@ -484,6 +485,7 @@ mod tests {
             quote: "USD".to_owned(),
             display_name: "BTC-USD".to_owned(),
             price_increment: d("0.01"),
+            price_figures: None,
             base_increment: d("0.00000001"),
             quote_increment: d("0.01"),
             base_min: d("0.00001"),
@@ -510,6 +512,38 @@ mod tests {
             native_edit: true,
             atomic_replace: false,
             brackets: false,
+        }
+    }
+
+    /// The step belongs to the price that is asked for, not to the market's price now.
+    #[test]
+    fn a_price_is_checked_against_the_step_at_that_price() {
+        let mut spec = spec();
+        spec.price_increment = d("0.001");
+        spec.price_figures = Some(crate::model::types::PriceFigures {
+            digits: 5,
+            finest: d("0.000001"),
+        });
+        for good in ["63.611", "9.1234", "0.98765", "12345", "123456"] {
+            let issues = validate_draft(&spec, &caps(), &limit("0.01", good), NOW);
+            assert!(issues.is_empty(), "{good}: {issues:?}");
+        }
+        for (bad, increment, nearest_below) in [
+            ("63.6115", "0.001", "63.611"),
+            ("1234.56", "0.1", "1234.5"),
+            ("12345.6", "1", "12345"),
+        ] {
+            assert_eq!(
+                validate_draft(&spec, &caps(), &limit("0.01", bad), NOW),
+                [Issue {
+                    field: Field::Price,
+                    kind: IssueKind::OffIncrement {
+                        increment: d(increment),
+                        nearest_below: d(nearest_below),
+                    },
+                }],
+                "{bad}"
+            );
         }
     }
 

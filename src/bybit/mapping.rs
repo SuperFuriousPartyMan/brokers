@@ -348,6 +348,7 @@ pub fn spec_from(dto: &InstrumentDto, now_ms: i64) -> Option<(ProductSpec, Listi
         quote: dto.quote_coin.clone(),
         display_name: format!("{}/{}", dto.base_coin, dto.quote_coin),
         price_increment,
+        price_figures: None,
         base_increment,
         quote_increment,
         base_min,

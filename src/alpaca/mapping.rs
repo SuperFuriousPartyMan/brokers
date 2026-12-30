@@ -361,6 +361,7 @@ pub fn spec_from(dto: &AssetDto, now_ms: i64) -> Option<ProductSpec> {
             dto.name.trim().to_owned()
         },
         price_increment: Decimal::new(1, 2),
+        price_figures: None,
         base_increment: step,
         base_min: step,
         base_max: None,

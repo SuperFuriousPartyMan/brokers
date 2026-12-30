@@ -339,6 +339,7 @@ pub fn spec_from(dto: &InstrumentDto, now_ms: i64) -> Option<(ProductSpec, Listi
         quote: quote.to_owned(),
         display_name: format!("{base}/{quote}"),
         price_increment,
+        price_figures: None,
         base_increment,
         quote_increment,
         base_min: not_negative(&dto.min_order_qty)?,

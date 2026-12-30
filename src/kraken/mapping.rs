@@ -492,6 +492,7 @@ pub fn spec_from(key: &str, dto: &AssetPairDto, now_ms: i64) -> Option<(ProductS
         quote: quote.clone(),
         display_name: id,
         price_increment,
+        price_figures: None,
         base_increment,
         // No amount to spend is sent, so this step is never used to place anything.
         quote_increment: decimals(dto.cost_decimals).unwrap_or_else(|| Decimal::new(1, 8)),

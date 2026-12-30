@@ -54,6 +54,7 @@ pub fn spec_from(pair: &PairDto, fee_tiers: bool, now_ms: i64) -> Option<Product
         quote: pair.quote_code.to_ascii_uppercase(),
         display_name: symbol,
         price_increment: quote_increment,
+        price_figures: None,
         base_increment,
         quote_increment,
         base_min,

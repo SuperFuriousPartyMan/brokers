@@ -438,6 +438,7 @@ pub fn spec_from(dto: &SymbolDto, now_ms: i64) -> Option<(ProductSpec, Listing)>
         quote: dto.quote_asset.clone(),
         display_name: format!("{}/{}", dto.base_asset, dto.quote_asset),
         price_increment,
+        price_figures: None,
         base_increment,
         // Binance states no step for an amount to spend, only how many places the quote asset has.
         quote_increment: Decimal::new(1, precision),

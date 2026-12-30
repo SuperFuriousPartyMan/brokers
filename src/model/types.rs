@@ -489,6 +489,43 @@ impl Restrictions {
     }
 }
 
+/// A price rule stated in significant digits: a venue whose price step grows with the price. A
+/// whole number is always a valid price, however many digits it has.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PriceFigures {
+    /// The most significant digits a price with decimals may have.
+    pub digits: u32,
+    /// The smallest step there is, whatever the price.
+    pub finest: Decimal,
+}
+
+impl PriceFigures {
+    /// The step between valid prices at `price`.
+    pub fn step_at(&self, price: Decimal) -> Decimal {
+        if price <= Decimal::ZERO {
+            return self.finest;
+        }
+        // The power of ten of the first digit: 0 for 1 to 9.99, -1 for 0.1 to 0.99.
+        let mut power: i64 = 0;
+        let mut head = price;
+        while head >= Decimal::TEN {
+            head /= Decimal::TEN;
+            power += 1;
+        }
+        while head < Decimal::ONE {
+            head *= Decimal::TEN;
+            power -= 1;
+        }
+        let decimals = i64::from(self.digits) - 1 - power;
+        match u32::try_from(decimals) {
+            Ok(decimals) if decimals > 0 => {
+                Decimal::new(1, decimals.min(Decimal::MAX_SCALE)).max(self.finest)
+            }
+            _ => Decimal::ONE.max(self.finest),
+        }
+    }
+}
+
 /// Everything needed to validate an order for one market, from the broker.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ProductSpec {
@@ -496,7 +533,15 @@ pub struct ProductSpec {
     pub base: String,
     pub quote: String,
     pub display_name: String,
+    /// The step between valid prices. Where the step depends on the price (`price_figures`), the
+    /// step near the market's own price or, when the list of markets does not say that price, the
+    /// finest there is. It says how finely prices are written; what a price is checked against is
+    /// [`Self::price_step_at`].
     pub price_increment: Decimal,
+    /// The rule behind a step that depends on the price. `None` when every price is a multiple of
+    /// `price_increment`.
+    #[serde(default)]
+    pub price_figures: Option<PriceFigures>,
     pub base_increment: Decimal,
     pub quote_increment: Decimal,
     pub base_min: Decimal,
@@ -515,6 +560,12 @@ impl ProductSpec {
 
     pub fn is_stale(&self, now_ms: i64) -> bool {
         now_ms.saturating_sub(self.fetched_ms) > Self::STALE_AFTER_MS
+    }
+
+    /// The step between valid prices at `price`: what a price is checked against.
+    pub fn price_step_at(&self, price: Decimal) -> Decimal {
+        self.price_figures
+            .map_or(self.price_increment, |figures| figures.step_at(price))
     }
 }
 
@@ -540,6 +591,41 @@ mod tests {
         assert!(OrderStatus::Cancelled.is_terminal());
         assert!(!OrderStatus::CancelQueued.is_terminal());
         assert!(OrderStatus::CancelQueued.is_working());
+    }
+
+    #[test]
+    fn a_price_step_in_significant_digits_grows_with_the_price() {
+        let figures = PriceFigures {
+            digits: 5,
+            finest: d("0.000001"),
+        };
+        for (price, step) in [
+            ("123456", "1"),
+            ("99999.5", "1"),
+            ("10000", "1"),
+            ("9999.9", "0.1"),
+            ("63.611", "0.001"),
+            ("10", "0.001"),
+            ("9.9999", "0.0001"),
+            ("1", "0.0001"),
+            ("0.070498", "0.000001"),
+            // Below here the smallest step decides.
+            ("0.001234", "0.000001"),
+            ("0.0000000001", "0.000001"),
+            ("0", "0.000001"),
+            ("-3", "0.000001"),
+        ] {
+            assert_eq!(figures.step_at(d(price)), d(step), "{price}");
+        }
+        // A market of whole prices only.
+        let whole = PriceFigures {
+            digits: 5,
+            finest: Decimal::ONE,
+        };
+        assert_eq!(whole.step_at(d("3.5")), Decimal::ONE);
+        // The extremes of the type end.
+        assert_eq!(figures.step_at(Decimal::MAX), Decimal::ONE);
+        assert_eq!(figures.step_at(Decimal::new(1, 28)), d("0.000001"));
     }
 
     #[test]

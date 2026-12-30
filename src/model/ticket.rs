@@ -364,6 +364,7 @@ mod tests {
             quote: "USD".to_owned(),
             display_name: "BTC-USD".to_owned(),
             price_increment: d("0.01"),
+            price_figures: None,
             base_increment: d("0.00000001"),
             quote_increment: d("0.01"),
             base_min: d("0.00001"),
