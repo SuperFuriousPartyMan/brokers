@@ -160,7 +160,7 @@ impl Api {
     pub fn extend_listen_key(&self, key: &str) -> Result<()> {
         let answer = self
             .http
-            .write_query("PUT", LISTEN_KEY_PATH, &[("listenKey", key)])
+            .write_acknowledged("PUT", LISTEN_KEY_PATH, &[("listenKey", key)])
             .map_err(|error| self.refine_listen_key(error))?;
         if answer.get("code").is_some() {
             self.open(&answer, false)?;
@@ -190,6 +190,15 @@ impl Api {
     /// BingX answers a listen-key request made with a key it does not know with a bare 404 (read
     /// live, 2026-12-22): that is the key being refused.
     fn refine_listen_key(&self, error: BrokerError) -> BrokerError {
+        // A key request is a `POST` or `PUT`, so the client words its failure as an order's. It
+        // carries no order, and asking again does no harm.
+        if error.kind == ErrorKind::OutcomeUnknown {
+            return self.clean(BrokerError {
+                kind: ErrorKind::Transient,
+                user_text: "BingX's account stream could not be reached.".to_owned(),
+                ..error
+            });
+        }
         if error.kind == ErrorKind::NotFound && error.code.is_none() {
             return self.clean(BrokerError {
                 kind: ErrorKind::Auth,
@@ -285,10 +294,18 @@ fn stated_wait_ms(msg: &str) -> Option<u64> {
         .then(|| seconds.saturating_mul(1000).min(MAX_WAIT_MS))
 }
 
-fn rate_limited(msg: &str) -> BrokerError {
+/// `100410` comes in two forms: a block, which says when it ends, and a momentary throttle, which
+/// names no time and is left to the caller's own short backoff. A message with any figure or with
+/// "unblock" in it is taken for a block: asking again during one is how it grows longer.
+fn rate_limited(code: i64, msg: &str) -> BrokerError {
     BrokerError::new(
         ErrorKind::RateLimited {
-            retry_after_ms: Some(stated_wait_ms(msg).unwrap_or(BLOCK_MS)),
+            retry_after_ms: stated_wait_ms(msg).or_else(|| {
+                let momentary = code == 100_410
+                    && !msg.chars().any(|c| c.is_ascii_digit())
+                    && !msg.to_ascii_lowercase().contains("unblock");
+                (!momentary).then_some(BLOCK_MS)
+            }),
         },
         "BingX is rate limiting this account. Wait before trying again.",
     )
@@ -304,7 +321,7 @@ const REFUSALS: &[i64] = &[
 const FAULTS: &[i64] = &[100_500];
 
 /// Codes that say the order is not there: absent, or already finished.
-const NOT_FOUND: &[i64] = &[100_404];
+const NOT_FOUND: &[i64] = &[80_016, 100_404, 109_421];
 
 /// What one of BingX's codes means. `write` says whether the request changes state.
 pub fn classify(code: i64, msg: &str, write: bool) -> BrokerError {
@@ -334,7 +351,7 @@ fn classify_kind(code: i64, msg: &str, write: bool) -> BrokerError {
         ),
         100_004 => BrokerError::new(
             ErrorKind::Permission,
-            "This API key lacks a permission for that. In BingX's API settings enable spot trading to place orders.",
+            "This API key lacks a permission for that. Check the key's permissions in BingX's API settings.",
         ),
         // The clock, or (the same code, other words) a limit on pending orders.
         100_421 if msg.to_ascii_lowercase().contains("timestamp") => {
@@ -346,7 +363,7 @@ fn classify_kind(code: i64, msg: &str, write: bool) -> BrokerError {
                 BrokerError::new(ErrorKind::Transient, text)
             }
         }
-        100_410 | 109_429 => rate_limited(msg),
+        100_410 | 109_429 => rate_limited(code, msg),
         _ if NOT_FOUND.contains(&code) => BrokerError::new(
             ErrorKind::NotFound,
             "BingX says that order is not there (any more).",
@@ -395,15 +412,26 @@ mod tests {
             assert_eq!(kind(code, true), ErrorKind::Auth, "{code}");
         }
         assert_eq!(kind(100_004, true), ErrorKind::Permission);
-        for code in [100_410, 109_429] {
+        for (code, wait) in [(100_410, None), (109_429, Some(BLOCK_MS))] {
             assert_eq!(
                 kind(code, true),
                 ErrorKind::RateLimited {
-                    retry_after_ms: Some(BLOCK_MS)
+                    retry_after_ms: wait
                 },
                 "{code}"
             );
         }
+    }
+
+    #[test]
+    fn a_block_that_names_only_when_it_ends_is_still_waited_out() {
+        let error = classify(100_410, "You will be unblocked after 1797949790285", false);
+        assert_eq!(
+            error.kind,
+            ErrorKind::RateLimited {
+                retry_after_ms: Some(BLOCK_MS)
+            }
+        );
     }
 
     #[test]

@@ -58,6 +58,8 @@ pub static DESCRIPTOR: Descriptor = Descriptor {
     // Verified against the published specification, not yet against a real key.
     experimental: true,
     us_only: false,
+    positions: false,
+    read_only: false,
     min_request_gap_ms: REQUEST_GAP_MS,
 };
 
@@ -83,5 +85,7 @@ pub static PAPER_DESCRIPTOR: Descriptor = Descriptor {
     real_money: false,
     experimental: true,
     us_only: false,
+    positions: false,
+    read_only: false,
     min_request_gap_ms: REQUEST_GAP_MS,
 };

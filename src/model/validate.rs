@@ -351,6 +351,9 @@ fn type_name(order_type: OrderType) -> &'static str {
         OrderType::Market => "Market",
         OrderType::Limit => "Limit",
         OrderType::StopLimit => "Stop-limit",
+        OrderType::StopMarket => "Stop-market",
+        OrderType::TakeProfit => "Take-profit",
+        OrderType::TakeProfitMarket => "Take-profit market",
         OrderType::Other => "This kind of",
     }
 }

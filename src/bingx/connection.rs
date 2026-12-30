@@ -102,15 +102,17 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// What a key may do, as far as BingX says.
-struct KeyRights {
-    can_trade: bool,
-    can_transfer: bool,
-    stated: bool,
+pub(super) struct KeyRights {
+    pub can_trade: bool,
+    /// Whether the key may trade perpetual futures.
+    pub can_trade_futures: bool,
+    pub can_transfer: bool,
+    pub stated: bool,
 }
 
 /// The key's permissions: `apiPermissions`, else `apiRestrictions`. An answer that cannot be read
 /// by either leaves the rights unstated; a refusal of the key itself is an error.
-fn read_rights(api: &Api) -> Result<KeyRights> {
+pub(super) fn read_rights(api: &Api) -> Result<KeyRights> {
     let attempt = |path: &str| -> Result<KeyRights> {
         let root = api.read_root(path, &[])?;
         if path == PERMISSIONS {
@@ -120,6 +122,7 @@ fn read_rights(api: &Api) -> Result<KeyRights> {
             }
             Ok(KeyRights {
                 can_trade: rights.has(1),
+                can_trade_futures: rights.has(3),
                 can_transfer: [4, 5, 7].into_iter().any(|code| rights.has(code)),
                 stated: true,
             })
@@ -127,6 +130,7 @@ fn read_rights(api: &Api) -> Result<KeyRights> {
             let rights: ApiRestrictions = decode(root, "the key's permissions")?;
             Ok(KeyRights {
                 can_trade: rights.can_trade(),
+                can_trade_futures: rights.can_trade_futures(),
                 can_transfer: rights.can_transfer(),
                 stated: true,
             })
@@ -150,9 +154,62 @@ fn read_rights(api: &Api) -> Result<KeyRights> {
     }
     Ok(KeyRights {
         can_trade: true,
+        can_trade_futures: true,
         can_transfer: false,
         stated: false,
     })
+}
+
+/// The request layer for a key: signed, scrubbed, and with its timestamps set by BingX's clock.
+pub(super) fn open_api(
+    credentials: &Credentials,
+    env: &Env,
+    base_url: &str,
+    gap: Duration,
+) -> Arc<Api> {
+    let key = credentials.get(FIELD_API_KEY).unwrap_or_default();
+    let secret = credentials.get(FIELD_SECRET_KEY).unwrap_or_default();
+    let signer = Arc::new(BingxSigner::new(key, secret));
+    let secrets: Vec<String> = credentials.secret_values().map(str::to_owned).collect();
+    let http = HttpClient::new(
+        base_url,
+        Arc::clone(&signer) as Arc<dyn RequestSigner>,
+        crate::scrub::Scrubber::new(secrets.iter().map(String::as_str)),
+        gap,
+        Arc::clone(env.network()),
+    );
+    let api = Arc::new(Api::new(http, Arc::clone(&env.clock)));
+
+    // A signed request is refused when its time is outside BingX's window, so the difference
+    // is measured first and every timestamp is corrected by it. The time is public; a failure
+    // to read it leaves the clock as it is, and the first signed request says if that was wrong.
+    let before = env.clock.now_ms();
+    if let Ok(data) = api.read(SERVER_TIME, &[]) {
+        let after = env.clock.now_ms();
+        let server_ms = data
+            .get("serverTime")
+            .map(id_text)
+            .and_then(|text| text.parse::<i64>().ok())
+            .unwrap_or(0);
+        if server_ms > 0 {
+            api.set_offset(server_ms - (before + after) / 2);
+        }
+    }
+    api
+}
+
+/// The account id scopes the record of unconfirmed orders: a stand-in shared by two accounts
+/// would let one show the other's.
+pub(super) fn read_account_id(api: &Api) -> Result<String> {
+    let uid = api.read(UID, &[])?;
+    let id = uid.get("uid").map(id_text).unwrap_or_default();
+    if id.is_empty() {
+        return Err(BrokerError::new(
+            ErrorKind::Invalid,
+            "BingX did not say which account this key belongs to.",
+        ));
+    }
+    Ok(id)
 }
 
 impl BingxConnection {
@@ -178,46 +235,9 @@ impl BingxConnection {
                 "Enter the API key and the secret key.",
             ));
         }
-        let key = credentials.get(FIELD_API_KEY).unwrap_or_default();
-        let secret = credentials.get(FIELD_SECRET_KEY).unwrap_or_default();
-        let signer = Arc::new(BingxSigner::new(key, secret));
-        let secrets: Vec<String> = credentials.secret_values().map(str::to_owned).collect();
         let gap = env.request_gap(DESCRIPTOR.min_request_gap_ms);
-        let http = HttpClient::new(
-            base_url,
-            Arc::clone(&signer) as Arc<dyn RequestSigner>,
-            crate::scrub::Scrubber::new(secrets.iter().map(String::as_str)),
-            gap,
-            Arc::clone(env.network()),
-        );
-        let api = Arc::new(Api::new(http, Arc::clone(&env.clock)));
-
-        // A signed request is refused when its time is outside BingX's window, so the difference
-        // is measured first and every timestamp is corrected by it. The time is public; a failure
-        // to read it leaves the clock as it is, and the first signed request says if that was wrong.
-        let before = env.clock.now_ms();
-        if let Ok(data) = api.read(SERVER_TIME, &[]) {
-            let after = env.clock.now_ms();
-            let server_ms = data
-                .get("serverTime")
-                .map(id_text)
-                .and_then(|text| text.parse::<i64>().ok())
-                .unwrap_or(0);
-            if server_ms > 0 {
-                api.set_offset(server_ms - (before + after) / 2);
-            }
-        }
-
-        // The account id scopes the record of unconfirmed orders: a stand-in shared by two
-        // accounts would let one show the other's.
-        let uid = api.read(UID, &[])?;
-        let id = uid.get("uid").map(id_text).unwrap_or_default();
-        if id.is_empty() {
-            return Err(BrokerError::new(
-                ErrorKind::Invalid,
-                "BingX did not say which account this key belongs to.",
-            ));
-        }
+        let api = open_api(credentials, env, base_url, gap);
+        let id = read_account_id(&api)?;
         // The balances are read once here, so a key that cannot read them is refused now and not
         // on the first sync.
         decode::<BalanceList>(api.read(BALANCE, &[])?, "the balances")?;
@@ -524,6 +544,7 @@ impl Connection for BingxConnection {
                 timing: self.timing,
                 network: Arc::clone(&self.network),
                 keepalive: stream::keepalive_for(self.timing),
+                feed: stream::Feed::Spot,
             },
             sink,
         ))

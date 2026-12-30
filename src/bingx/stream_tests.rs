@@ -239,6 +239,15 @@ fn the_key_is_extended_while_the_stream_is_up_and_never_deleted() {
         methods.iter().all(|m| !m.starts_with("DELETE")),
         "{methods:?}"
     );
+    // An extension answered with the status alone is an extension: the stream goes on.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !sink.events().iter().any(|event| matches!(
+            event,
+            StreamEvent::Disconnected { reason } if reason.contains("extend")
+        )),
+        "the stream was dropped over the extension"
+    );
     handle.stop();
 }
 
