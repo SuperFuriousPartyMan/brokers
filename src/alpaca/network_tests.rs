@@ -3,7 +3,7 @@
 //! Alpaca's own hosts, and never around it.
 
 use std::io::{self, Read};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,6 +12,7 @@ use super::{Alpaca, AlpacaPaper};
 use crate::adapter::{Broker, Env, SystemClock};
 use crate::net::{Network, Proxy, ProxyProtocol, Route};
 use crate::testing::conformance::Exchange;
+use crate::testing::loopback::LoopbackServer;
 
 /// Records what it is asked and refuses to connect anywhere.
 #[derive(Default)]
@@ -75,37 +76,27 @@ fn rest_requests_ask_the_network_for_the_route_and_the_lookup_of_their_own_host(
 
 #[test]
 fn rest_requests_go_through_a_proxy_when_the_network_names_one() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
     let seen = Arc::new(Mutex::new(String::new()));
-    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let thread = {
+    let server = {
         let seen = Arc::clone(&seen);
-        let done = Arc::clone(&done);
-        std::thread::spawn(move || {
-            // A read is tried again after a failure, so every attempt is answered the same way:
-            // by closing, which is all that is wanted here.
-            for attempt in 0..8 {
-                let Ok((mut socket, _)) = listener.accept() else {
-                    return;
-                };
-                socket
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut got = Vec::new();
-                let mut buffer = [0_u8; 256];
-                while !got.windows(2).any(|w| w == b"\r\n") {
-                    match socket.read(&mut buffer) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => got.extend_from_slice(&buffer[..n]),
-                    }
+        // A read is tried again after a failure, so every attempt is answered the same way: by
+        // closing, which is all that is wanted here.
+        LoopbackServer::start(move |mut socket| {
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            // The request may arrive in pieces: read to the end of its first line.
+            let mut got = Vec::new();
+            let mut buffer = [0_u8; 256];
+            while !got.windows(2).any(|w| w == b"\r\n") {
+                match socket.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got.extend_from_slice(&buffer[..n]),
                 }
-                if attempt == 0 {
-                    *seen.lock().unwrap() = String::from_utf8_lossy(&got).into_owned();
-                }
-                if done.load(std::sync::atomic::Ordering::SeqCst) {
-                    return;
-                }
+            }
+            let mut seen = seen.lock().unwrap();
+            if seen.is_empty() {
+                *seen = String::from_utf8_lossy(&got).into_owned();
             }
         })
     };
@@ -113,14 +104,10 @@ fn rest_requests_go_through_a_proxy_when_the_network_names_one() {
     *network.route.lock().unwrap() = Some(Route::Proxy(Proxy::new(
         ProxyProtocol::Http,
         "127.0.0.1",
-        port,
+        server.address().port(),
     )));
     let env = Env::default().with_network(network.clone());
     assert!(Alpaca.connect(&credentials(), &env).is_err());
-    done.store(true, std::sync::atomic::Ordering::SeqCst);
-    // Wake the thread if it is still waiting for a further attempt.
-    let _ = TcpStream::connect(("127.0.0.1", port));
-    thread.join().unwrap();
     let request = seen.lock().unwrap().clone();
     assert!(
         request.starts_with("CONNECT api.alpaca.markets:443"),

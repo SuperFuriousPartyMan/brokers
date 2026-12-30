@@ -3,6 +3,7 @@
 //! crate's tests and under the `testing` feature.
 
 pub mod conformance;
+pub(crate) mod loopback;
 pub mod mock;
 pub mod network;
 

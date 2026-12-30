@@ -11,10 +11,8 @@
 //! test points both of the connection's hosts at it.
 
 use std::collections::{HashMap, VecDeque};
-use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use rust_decimal::Decimal;
@@ -24,6 +22,7 @@ use super::wire::format_time_ms;
 use super::{FIELD_KEY_ID, FIELD_SECRET_KEY};
 use crate::adapter::{Clock, SystemClock};
 use crate::secret::Credentials;
+use crate::testing::loopback::LoopbackServer;
 use crate::testing::mock::{MockServer, RecordedRequest, Reply};
 
 pub const KEY_ID: &str = "PKFAKEALPACAKEYID0123";
@@ -660,8 +659,7 @@ fn list_fills(state: &State, query: &HashMap<String, String>) -> Reply {
 pub struct FakeStream {
     pub url: String,
     inner: Arc<StreamInner>,
-    thread: Option<JoinHandle<()>>,
-    address: String,
+    _server: LoopbackServer,
 }
 
 #[derive(Default)]
@@ -678,25 +676,14 @@ struct StreamInner {
 
 impl FakeStream {
     pub fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-        let address = listener.local_addr().expect("address").to_string();
         let inner = Arc::new(StreamInner::default());
         let shared = Arc::clone(&inner);
-        let thread = std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                if shared.stop.load(Ordering::SeqCst) {
-                    break;
-                }
-                let Ok(stream) = stream else { continue };
-                let shared = Arc::clone(&shared);
-                std::thread::spawn(move || serve_socket(stream, &shared));
-            }
-        });
+        let server = LoopbackServer::start(move |stream| serve_socket(stream, &shared));
+        let address = server.address();
         Self {
             url: format!("ws://{address}/stream"),
             inner,
-            thread: Some(thread),
-            address,
+            _server: server,
         }
     }
 
@@ -740,10 +727,6 @@ impl Drop for FakeStream {
     fn drop(&mut self) {
         self.inner.stop.store(true, Ordering::SeqCst);
         self.inner.generation.fetch_add(1, Ordering::SeqCst);
-        let _ = std::net::TcpStream::connect(&self.address);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
     }
 }
 

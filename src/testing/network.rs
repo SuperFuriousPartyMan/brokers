@@ -2,12 +2,13 @@
 //! minimal in-process HTTP `CONNECT` proxy that records what it was asked to tunnel.
 
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::Duration;
 
+use super::loopback::LoopbackServer;
 use crate::net::{Direct, Network, Proxy, ProxyProtocol, Route};
 
 /// A [`Network`] whose route a test sets by hand, counting how often it is consulted. Dialling
@@ -122,48 +123,24 @@ impl Network for ScriptedNetwork {
 /// relaying bytes both ways. Anything that is not a `CONNECT` is answered `400`. It records the
 /// request line of everything it receives.
 pub struct ConnectProxy {
-    address: String,
+    server: LoopbackServer,
     seen: Arc<Mutex<Vec<String>>>,
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
 }
 
 impl ConnectProxy {
     /// Starts a proxy on a free loopback port.
     pub fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-        let address = listener.local_addr().expect("address").to_string();
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread = {
+        let server = {
             let seen = Arc::clone(&seen);
-            let stop = Arc::clone(&stop);
-            thread::spawn(move || {
-                for client in listener.incoming() {
-                    if stop.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    let Ok(client) = client else { continue };
-                    let seen = Arc::clone(&seen);
-                    thread::spawn(move || serve(client, &seen));
-                }
-            })
+            LoopbackServer::start(move |client| serve(client, &seen))
         };
-        Self {
-            address,
-            seen,
-            stop,
-            thread: Some(thread),
-        }
+        Self { server, seen }
     }
 
     /// The route that points at this proxy.
     pub fn route(&self) -> Route {
-        let port = self
-            .address
-            .rsplit_once(':')
-            .and_then(|(_, port)| port.parse().ok())
-            .expect("a port");
+        let port = self.server.address().port();
         Route::Proxy(Proxy::new(ProxyProtocol::Http, "127.0.0.1", port))
     }
 
@@ -174,17 +151,6 @@ impl ConnectProxy {
             .lock()
             .map(|seen| seen.clone())
             .unwrap_or_default()
-    }
-}
-
-impl Drop for ConnectProxy {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        // Wake the accept loop so the thread ends.
-        let _ = TcpStream::connect(&self.address);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
     }
 }
 
