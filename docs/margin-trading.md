@@ -1,7 +1,8 @@
 # Trading on margin
 
 How this crate's order model covers positions with leverage, for any venue. It follows stages 2 and
-3 of the application's `docs/futures-trading.md`. The BingX futures adapter still only reads.
+3 of the application's `docs/futures-trading.md`. The first venue is Hyperliquid
+([hyperliquid.md](hyperliquid.md)); the BingX futures adapter still only reads.
 
 ## Principles
 
