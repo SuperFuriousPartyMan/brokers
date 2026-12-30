@@ -18,10 +18,9 @@
 //! fees and fills are one record, read both by REST and by the WebSocket pushes.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -36,6 +35,7 @@ use tungstenite::{Message, WebSocket};
 use super::{FIELD_API_KEY, FIELD_PASSPHRASE, FIELD_SECRET_KEY};
 use crate::adapter::{Clock, SystemClock};
 use crate::secret::Credentials;
+use crate::testing::loopback::LoopbackServer;
 use crate::testing::mock::{MockServer, RecordedRequest, Reply};
 
 /// The key of the one credential every fake accepts (a UUID, as OKX's keys are).
@@ -2302,8 +2302,7 @@ pub struct FakeStream {
     /// `ws://127.0.0.1:<port>/ws/v5/private`
     pub url: String,
     inner: Arc<StreamInner>,
-    thread: Option<JoinHandle<()>>,
-    address: String,
+    _server: LoopbackServer,
 }
 
 struct StreamInner {
@@ -2322,8 +2321,6 @@ struct StreamInner {
 
 impl FakeStream {
     fn start(state: Arc<Mutex<State>>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-        let address = listener.local_addr().expect("address").to_string();
         let inner = Arc::new(StreamInner {
             stop: AtomicBool::new(false),
             generation: AtomicU64::new(0),
@@ -2335,21 +2332,12 @@ impl FakeStream {
             refuse: AtomicBool::new(false),
         });
         let shared = Arc::clone(&inner);
-        let thread = std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                if shared.stop.load(Ordering::SeqCst) {
-                    break;
-                }
-                let Ok(stream) = stream else { continue };
-                let shared = Arc::clone(&shared);
-                std::thread::spawn(move || serve_socket(stream, &shared));
-            }
-        });
+        let server = LoopbackServer::start(move |stream| serve_socket(stream, &shared));
+        let address = server.address();
         Self {
             url: format!("ws://{address}/ws/v5/private"),
             inner,
-            thread: Some(thread),
-            address,
+            _server: server,
         }
     }
 
@@ -2417,10 +2405,6 @@ impl Drop for FakeStream {
     fn drop(&mut self) {
         self.inner.stop.store(true, Ordering::SeqCst);
         self.inner.generation.fetch_add(1, Ordering::SeqCst);
-        let _ = TcpStream::connect(&self.address);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
     }
 }
 

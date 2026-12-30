@@ -2,11 +2,12 @@
 //! reply, so a test can model an exchange (routes, state, failures) without a network.
 
 use std::io::{Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::net::{Shutdown, TcpStream};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::Duration;
+
+use super::loopback::LoopbackServer;
 
 /// One request the server received.
 #[derive(Clone, Debug)]
@@ -82,39 +83,21 @@ pub struct MockServer {
     /// `http://127.0.0.1:<port>`
     pub url: String,
     requests: Arc<Mutex<Vec<RecordedRequest>>>,
-    stop: Arc<AtomicBool>,
-    address: String,
-    thread: Option<JoinHandle<()>>,
+    _server: LoopbackServer,
 }
 
 impl MockServer {
     pub fn start(handler: impl Fn(&RecordedRequest) -> Reply + Send + Sync + 'static) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-        let address = listener.local_addr().expect("address").to_string();
         let requests = Arc::new(Mutex::new(Vec::new()));
-        let stop = Arc::new(AtomicBool::new(false));
-        let handler: Arc<Handler> = Arc::new(handler);
-        let thread = {
+        let server = {
             let requests = Arc::clone(&requests);
-            let stop = Arc::clone(&stop);
-            thread::spawn(move || {
-                for stream in listener.incoming() {
-                    if stop.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    let Ok(stream) = stream else { continue };
-                    let handler = Arc::clone(&handler);
-                    let requests = Arc::clone(&requests);
-                    thread::spawn(move || serve(stream, &handler, &requests));
-                }
-            })
+            let handler: Box<Handler> = Box::new(handler);
+            LoopbackServer::start(move |stream| serve(stream, &handler, &requests))
         };
         Self {
-            url: format!("http://{address}"),
+            url: format!("http://{}", server.address()),
             requests,
-            stop,
-            address,
-            thread: Some(thread),
+            _server: server,
         }
     }
 
@@ -128,22 +111,7 @@ impl MockServer {
     }
 }
 
-impl Drop for MockServer {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        // Wake the accept loop so the thread ends.
-        let _ = TcpStream::connect(&self.address);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
-fn serve(
-    mut stream: TcpStream,
-    handler: &Arc<Handler>,
-    requests: &Arc<Mutex<Vec<RecordedRequest>>>,
-) {
+fn serve(mut stream: TcpStream, handler: &Handler, requests: &Arc<Mutex<Vec<RecordedRequest>>>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let Some(request) = read_request(&mut stream) else {
         return;
